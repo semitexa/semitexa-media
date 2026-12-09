@@ -238,9 +238,10 @@ final class MediaIngestService
      * The stored object's bytes, refused by size before they are read. The
      * whole object was loaded first and measured after, so an object of
      * gigabytes filled the worker's memory before the collection's limit said
-     * no. The size comes from the descriptor, else from stat(); when neither
-     * knows it, the object is read through a stream up to one byte past the
-     * limit.
+     * no. A size the descriptor or stat() gives refuses an oversized object
+     * unread; either way the object is then read through a stream up to one
+     * byte past the limit, since a recorded size can be stale (the object
+     * replaced after it was described).
      */
     private function readWithinLimit(StoredObjectDescriptor $object, MediaCollection $collection): ?string
     {
@@ -252,8 +253,6 @@ final class MediaIngestService
         $size = $object->size ?? $this->storage->stat($object->path)?->size;
         if ($size !== null) {
             $this->validateByteSize($size, $collection);
-
-            return $this->storage->get($object->path);
         }
 
         $stream = $this->storage->readStream($object->path);

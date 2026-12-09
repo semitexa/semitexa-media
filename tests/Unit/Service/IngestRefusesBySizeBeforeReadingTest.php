@@ -47,12 +47,33 @@ final class IngestRefusesBySizeBeforeReadingTest extends TestCase
     {
         $store = new IngestRecordingStore();
         $store->size = null;
-        $store->bytes = str_repeat('x', 5_000);
+        $store->bytes = str_repeat('x', 100_000);
 
         $this->expectRefusal($store, new StoredObjectDescriptor('local', 'in/big.png', null, null, 'image/png', null));
         self::assertSame(['stat', 'readStream'], $store->calls);
-        self::assertLessThanOrEqual(1_025 + 8_192, IngestCountingStream::$read, 'read in chunks up to the limit and one byte more, not the whole object');
         self::assertGreaterThan(1_024, IngestCountingStream::$read);
+        self::assertLessThan(20_000, IngestCountingStream::$read, 'a few stream chunks, not the 100,000-byte object');
+    }
+
+    /** A recorded size can be stale: the object replaced after it was described (CodeRabbit, media#41). */
+    #[Test]
+    public function a_recorded_size_that_fits_does_not_unbound_the_read(): void
+    {
+        $store = new IngestRecordingStore();
+        $store->bytes = str_repeat('x', 100_000);
+
+        $this->expectRefusal($store, new StoredObjectDescriptor('local', 'in/replaced.png', null, 512, 'image/png', null));
+        self::assertSame(['readStream'], $store->calls);
+        self::assertLessThan(20_000, IngestCountingStream::$read);
+    }
+
+    protected function tearDown(): void
+    {
+        if (in_array('ingestcount', stream_get_wrappers(), true)) {
+            stream_wrapper_unregister('ingestcount');
+        }
+        IngestCountingStream::$bytes = '';
+        IngestCountingStream::$read = 0;
     }
 
     private function expectRefusal(IngestRecordingStore $store, StoredObjectDescriptor $object): void
