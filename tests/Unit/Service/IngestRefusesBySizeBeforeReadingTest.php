@@ -64,6 +64,8 @@ final class IngestRefusesBySizeBeforeReadingTest extends TestCase
 
         $this->expectRefusal($store, new StoredObjectDescriptor('local', 'in/replaced.png', null, 512, 'image/png', null));
         self::assertSame(['readStream'], $store->calls);
+        // The content refused it: more than the 1,024-byte limit was read, and no more than a few chunks.
+        self::assertGreaterThan(1_024, IngestCountingStream::$read);
         self::assertLessThan(20_000, IngestCountingStream::$read);
     }
 
