@@ -141,7 +141,7 @@ final class MediaIngestService
 
         $this->validateMimeType($mimeType, $collection);
 
-        $contents = $this->storage->get($object->path);
+        $contents = $this->readWithinLimit($object, $collection);
         if ($contents === null) {
             throw new MediaIngestException("Stored object not found at path '{$object->path}'.");
         }
@@ -232,6 +232,49 @@ final class MediaIngestService
                 "MIME type '{$mimeType}' is not allowed in collection '{$collection->getCollectionKey()}'."
             );
         }
+    }
+
+    /**
+     * The stored object's bytes, refused by size before they are read. The
+     * whole object was loaded first and measured after, so an object of
+     * gigabytes filled the worker's memory before the collection's limit said
+     * no. The size comes from the descriptor, else from stat(); when neither
+     * knows it, the object is read through a stream up to one byte past the
+     * limit.
+     */
+    private function readWithinLimit(StoredObjectDescriptor $object, MediaCollection $collection): ?string
+    {
+        $limit = $collection->getMaxOriginalBytes();
+        if ($limit === null) {
+            return $this->storage->get($object->path);
+        }
+
+        $size = $object->size ?? $this->storage->stat($object->path)?->size;
+        if ($size !== null) {
+            $this->validateByteSize($size, $collection);
+
+            return $this->storage->get($object->path);
+        }
+
+        $stream = $this->storage->readStream($object->path);
+        if (!is_resource($stream)) {
+            return null;
+        }
+        try {
+            $contents = stream_get_contents($stream, $limit + 1);
+        } finally {
+            fclose($stream);
+        }
+        if ($contents === false) {
+            throw new MediaIngestException("Stored object at path '{$object->path}' could not be read.");
+        }
+        if (strlen($contents) > $limit) {
+            throw new MediaIngestException(
+                "File size exceeds the maximum of {$limit} bytes for collection '{$collection->getCollectionKey()}'."
+            );
+        }
+
+        return $contents;
     }
 
     private function validateByteSize(int $byteSize, MediaCollection $collection): void
