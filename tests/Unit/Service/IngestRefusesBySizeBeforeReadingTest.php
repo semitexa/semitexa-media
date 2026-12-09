@@ -67,13 +67,25 @@ final class IngestRefusesBySizeBeforeReadingTest extends TestCase
         self::assertLessThan(20_000, IngestCountingStream::$read);
     }
 
+    private string $bytesBefore = '';
+
+    private int $readBefore = 0;
+
+    protected function setUp(): void
+    {
+        $this->bytesBefore = IngestCountingStream::$bytes;
+        $this->readBefore = IngestCountingStream::$read;
+    }
+
+    /** Only what this test changed is undone: the wrapper if it registered it, the counters as they were. */
     protected function tearDown(): void
     {
-        if (in_array('ingestcount', stream_get_wrappers(), true)) {
+        if (IngestRecordingStore::$registeredWrapper) {
             stream_wrapper_unregister('ingestcount');
+            IngestRecordingStore::$registeredWrapper = false;
         }
-        IngestCountingStream::$bytes = '';
-        IngestCountingStream::$read = 0;
+        IngestCountingStream::$bytes = $this->bytesBefore;
+        IngestCountingStream::$read = $this->readBefore;
     }
 
     private function expectRefusal(IngestRecordingStore $store, StoredObjectDescriptor $object): void
@@ -117,6 +129,8 @@ final class IngestRecordingStore implements StorageObjectStoreInterface
 
     public string $bytes = '';
 
+    public static bool $registeredWrapper = false;
+
     public function put(string $path, string $contents, string $mimeType): void
     {
         $this->calls[] = 'put';
@@ -159,6 +173,7 @@ final class IngestRecordingStore implements StorageObjectStoreInterface
         IngestCountingStream::$read = 0;
         if (!in_array('ingestcount', stream_get_wrappers(), true)) {
             stream_wrapper_register('ingestcount', IngestCountingStream::class);
+            self::$registeredWrapper = true;
         }
 
         $stream = fopen('ingestcount://object', 'rb');
