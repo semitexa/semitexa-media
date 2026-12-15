@@ -9,6 +9,8 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Media\Application\Service\MediaCollectionPolicyResolver;
 use Semitexa\Media\Application\Service\MediaCollectionRegistry;
 use Semitexa\Media\Application\Service\MediaIngestService;
+use Semitexa\Media\Application\Service\MediaMetadataExtractor;
+use Semitexa\Media\Domain\Contract\ImageProcessorInterface;
 use Semitexa\Media\Domain\Exception\MediaIngestException;
 use Semitexa\Storage\Contract\StorageObjectStoreInterface;
 use Semitexa\Storage\Value\StoredObjectDescriptor;
@@ -69,6 +71,47 @@ final class IngestRefusesBySizeBeforeReadingTest extends TestCase
         self::assertLessThan(20_000, IngestCountingStream::$read);
     }
 
+    /** id-media-ingest-limit-edge-tests: the limit is a maximum, not a bound one below it. */
+    #[Test]
+    public function an_object_of_exactly_the_limit_is_read_whole_and_inspected(): void
+    {
+        $store = new IngestRecordingStore();
+        $store->bytes = str_repeat('x', 1_024);
+
+        $inspected = $this->expectInspected($store, new StoredObjectDescriptor('local', 'in/exact.png', null, 1_024, 'image/png', null), 'avatars');
+
+        self::assertSame(1_024, $inspected, 'every byte, none refused');
+        self::assertSame(['readStream'], $store->calls);
+    }
+
+    #[Test]
+    public function a_collection_with_no_limit_reads_the_object_whole(): void
+    {
+        $store = new IngestRecordingStore();
+        $store->bytes = str_repeat('x', 100_000);
+
+        $inspected = $this->expectInspected($store, new StoredObjectDescriptor('local', 'in/big.png', null, 100_000, 'image/png', null), 'banners');
+
+        self::assertSame(100_000, $inspected);
+        self::assertSame(['get'], $store->calls, 'no size asked, no bounded stream');
+    }
+
+    #[Test]
+    public function a_missing_object_is_said_so_with_a_limit_or_without(): void
+    {
+        foreach (['avatars' => ['stat', 'readStream'], 'banners' => ['get']] as $collection => $calls) {
+            $store = new IngestRecordingStore();
+            $store->missing = true;
+            try {
+                $this->service($store)->ingestStoredObject(new StoredObjectDescriptor('local', 'in/gone.png', null, null, 'image/png', null), $collection, 'tenant-a');
+                self::fail("a missing object was ingested into {$collection}");
+            } catch (MediaIngestException $e) {
+                self::assertStringContainsString("Stored object not found at path 'in/gone.png'.", $e->getMessage(), $collection);
+            }
+            self::assertSame($calls, $store->calls, $collection);
+        }
+    }
+
     private string $bytesBefore = '';
 
     private int $readBefore = 0;
@@ -101,6 +144,30 @@ final class IngestRefusesBySizeBeforeReadingTest extends TestCase
         }
     }
 
+    /** The bytes the ingest handed to inspection, which stops the ingest there. */
+    private function expectInspected(IngestRecordingStore $store, StoredObjectDescriptor $object, string $collection): int
+    {
+        $service = $this->service($store);
+        $inspected = null;
+        $processor = self::createStub(ImageProcessorInterface::class);
+        $processor->method('inspect')->willReturnCallback(static function (string $bytes) use (&$inspected): never {
+            $inspected = strlen($bytes);
+            throw new \RuntimeException('stop here');
+        });
+        $extractor = (new \ReflectionClass(MediaMetadataExtractor::class))->newInstanceWithoutConstructor();
+        (new \ReflectionProperty($extractor, 'imageProcessor'))->setValue($extractor, $processor);
+        (new \ReflectionProperty($service, 'metadataExtractor'))->setValue($service, $extractor);
+        try {
+            $service->ingestStoredObject($object, $collection, 'tenant-a');
+            self::fail('the ingest went past inspection');
+        } catch (MediaIngestException $e) {
+            self::assertStringContainsString('Failed to inspect image: stop here', $e->getMessage());
+        }
+        self::assertIsInt($inspected, 'inspection was reached');
+
+        return $inspected;
+    }
+
     private function service(IngestRecordingStore $store): MediaIngestService
     {
         $registry = (new \ReflectionClass(MediaCollectionRegistry::class))->newInstanceWithoutConstructor();
@@ -110,6 +177,11 @@ final class IngestRefusesBySizeBeforeReadingTest extends TestCase
             'allowedMimeTypes' => ['image/png'],
             'transformPresets' => [],
             'maxOriginalBytes' => 1_024,
+        ]);
+        $registry->register([
+            'collectionKey' => 'banners',
+            'allowedMimeTypes' => ['image/png'],
+            'transformPresets' => [],
         ]);
         $resolver = (new \ReflectionClass(MediaCollectionPolicyResolver::class))->newInstanceWithoutConstructor();
         (new \ReflectionProperty($resolver, 'registry'))->setValue($resolver, $registry);
@@ -131,6 +203,8 @@ final class IngestRecordingStore implements StorageObjectStoreInterface
 
     public string $bytes = '';
 
+    public bool $missing = false;
+
     public static bool $registeredWrapper = false;
 
     public function put(string $path, string $contents, string $mimeType): void
@@ -138,11 +212,11 @@ final class IngestRecordingStore implements StorageObjectStoreInterface
         $this->calls[] = 'put';
     }
 
-    public function get(string $path): string
+    public function get(string $path): ?string
     {
         $this->calls[] = 'get';
 
-        return $this->bytes;
+        return $this->missing ? null : $this->bytes;
     }
 
     public function delete(string $path): bool
@@ -167,10 +241,13 @@ final class IngestRecordingStore implements StorageObjectStoreInterface
         return new StoredObjectMetadata($path, true, $this->size);
     }
 
-    /** @return resource */
+    /** @return resource|null */
     public function readStream(string $path)
     {
         $this->calls[] = 'readStream';
+        if ($this->missing) {
+            return null;
+        }
         IngestCountingStream::$bytes = $this->bytes;
         IngestCountingStream::$read = 0;
         if (!in_array('ingestcount', stream_get_wrappers(), true)) {
