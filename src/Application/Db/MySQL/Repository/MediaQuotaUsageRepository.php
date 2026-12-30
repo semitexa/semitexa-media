@@ -9,6 +9,8 @@ use Semitexa\Core\Attribute\SatisfiesRepositoryContract;
 use Semitexa\Media\Application\Db\MySQL\Model\MediaQuotaUsageResource;
 use Semitexa\Media\Domain\Model\MediaQuotaUsage;
 use Semitexa\Media\Domain\Contract\MediaQuotaUsageRepositoryInterface;
+use Semitexa\Orm\Adapter\DialectResolver;
+use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Query\Operator;
 use Semitexa\Orm\Query\SystemScopeToken;
@@ -59,13 +61,22 @@ class MediaQuotaUsageRepository extends AbstractMediaRepository implements Media
 
     public function incrementUsage(string $tenantId, string $quotaBucket, int $byteSize): void
     {
-        $this->adapter()->execute(
+        $adapter = $this->adapter();
+        // Every upload counts here, on every database: RANDOM_BYTES() and ON DUPLICATE KEY are
+        // MySQL's alone, and on SQLite no file could be stored.
+        $adapter->execute(
             'INSERT INTO media_quota_usage (id, tenant_id, quota_bucket, asset_count, original_bytes, variant_bytes)
-             VALUES (RANDOM_BYTES(16), :tenant_id, :quota_bucket, 1, :byte_size, 0)
-             ON DUPLICATE KEY UPDATE
+             VALUES (:id, :tenant_id, :quota_bucket, 1, :byte_size, 0)
+             ' . (DialectResolver::for($adapter)->upsertsWithOnConflict() ? 'ON CONFLICT (tenant_id, quota_bucket) DO UPDATE SET' : 'ON DUPLICATE KEY UPDATE') . '
                  asset_count = asset_count + 1,
                  original_bytes = original_bytes + :byte_size_inc',
-            ['tenant_id' => $tenantId, 'quota_bucket' => $quotaBucket, 'byte_size' => $byteSize, 'byte_size_inc' => $byteSize],
+            [
+                'id' => Uuid7::toBytes(Uuid7::generate()),
+                'tenant_id' => $tenantId,
+                'quota_bucket' => $quotaBucket,
+                'byte_size' => $byteSize,
+                'byte_size_inc' => $byteSize,
+            ],
         );
     }
 
@@ -73,10 +84,10 @@ class MediaQuotaUsageRepository extends AbstractMediaRepository implements Media
     {
         $this->adapter()->execute(
             'UPDATE media_quota_usage
-             SET asset_count = GREATEST(0, asset_count - 1),
-                 original_bytes = GREATEST(0, original_bytes - :byte_size)
+             SET asset_count = CASE WHEN asset_count > 0 THEN asset_count - 1 ELSE 0 END,
+                 original_bytes = CASE WHEN original_bytes > :at_least THEN original_bytes - :byte_size ELSE 0 END
              WHERE tenant_id = :tenant_id AND quota_bucket = :quota_bucket',
-            ['tenant_id' => $tenantId, 'quota_bucket' => $quotaBucket, 'byte_size' => $byteSize],
+            ['tenant_id' => $tenantId, 'quota_bucket' => $quotaBucket, 'at_least' => $byteSize, 'byte_size' => $byteSize],
         );
     }
 
