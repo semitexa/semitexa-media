@@ -21,6 +21,9 @@ final class AvifFile
         if ($width < 1 || $height < 1 || $meta === null || $data === null) {
             throw self::damaged('it has no picture');
         }
+        if (max($width, $height) > 0x7FFFFFFF) {
+            throw self::damaged('its header names a picture that cannot be');
+        }
         // meta is a box with a version, four bytes before what is in it.
         ['pitm' => $primary, 'iprp' => $properties] = self::boxes($bytes, [$meta[0] + 4, $meta[1]], ['pitm', 'iprp']);
         if ($primary !== null && $properties !== null && self::isTurned($bytes, self::number($bytes, $primary[0] + 4, $primary[1], self::isLong($bytes, $primary) ? 4 : 2), $properties)) {
@@ -45,13 +48,14 @@ final class AvifFile
         $idSize = self::isLong($bytes, $given) ? 4 : 2;
         $indexSize = (self::number($bytes, $at, $end, 4) & 1) + 1;
         $entries = self::number($bytes, $at + 4, $end, 4);
+        $turns = self::quarterTurns($bytes, $list);
         for ($at += 8; $entries > 0 && $at < $end; $entries--) {
             $id = self::number($bytes, $at, $end, $idSize);
             $count = self::number($bytes, $at + $idSize, $end, 1);
             for ($at += $idSize + 1; $count > 0; $count--, $at += $indexSize) {
                 // The highest bit says whether a decoder has to know the property.
                 $index = self::number($bytes, $at, $end, $indexSize) & ($indexSize === 1 ? 0x7F : 0x7FFF);
-                if ($id === $item && $index > 0 && self::isQuarterTurn($bytes, $list, $index)) {
+                if ($id === $item && isset($turns[$index])) {
                     return true;
                 }
             }
@@ -60,17 +64,26 @@ final class AvifFile
         return false;
     }
 
-    /** @param array{int, int} $list */
-    private static function isQuarterTurn(string $bytes, array $list, int $index): bool
+    /**
+     * Read once: looked for anew for each property of each item, a file of
+     * 25 KB took three seconds (review, semitexa-media#44).
+     *
+     * @param array{int, int} $list
+     * @return array<int, true> the numbers of the properties that are a quarter turn, from 1
+     */
+    private static function quarterTurns(string $bytes, array $list): array
     {
-        for ([$at, $end] = $list; $at < $end; $at = $next) {
+        $turns = [];
+        [$at, $end] = $list;
+        // An item names a property by a number of 15 bits at the most.
+        for ($index = 1; $at < $end && $index <= 0x7FFF; $index++, $at = $next) {
             [$from, $next] = self::box($bytes, $at, $end);
-            if (--$index === 0) {
-                return substr($bytes, $at + 4, 4) === 'irot' && (self::number($bytes, $from, $next, 1) & 1) === 1;
+            if (substr($bytes, $at + 4, 4) === 'irot' && (self::number($bytes, $from, $next, 1) & 1) === 1) {
+                $turns[$index] = true;
             }
         }
 
-        return false;
+        return $turns;
     }
 
     /**

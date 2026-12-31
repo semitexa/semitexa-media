@@ -37,10 +37,12 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
             putenv($key);
         }
         putenv('EVENTS_ASYNC=0');
-        // media:work takes them over, as a process of its own may.
-        $this->async = pcntl_async_signals();
-        foreach ([SIGTERM, SIGINT] as $signal) {
-            $this->signals[$signal] = pcntl_signal_get_handler($signal);
+        // media:work takes them over, as a process of its own may. Without pcntl it leaves them.
+        if (function_exists('pcntl_async_signals')) {
+            $this->async = pcntl_async_signals();
+            foreach ([SIGTERM, SIGINT] as $signal) {
+                $this->signals[$signal] = pcntl_signal_get_handler($signal);
+            }
         }
     }
 
@@ -52,7 +54,9 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
         foreach ($this->signals as $signal => $handler) {
             pcntl_signal($signal, $handler);
         }
-        pcntl_async_signals($this->async);
+        if (function_exists('pcntl_async_signals')) {
+            pcntl_async_signals($this->async);
+        }
     }
 
     #[Test]
@@ -104,6 +108,8 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
 
         try {
             QueueTransportRegistry::reset();
+            // Now, or the first look into it would put its own in-memory transport over this one.
+            QueueTransportRegistry::initialize();
             QueueTransportRegistry::register('in-memory', $factory);
             $dispatcher->dispatch('a1', new MediaVariant('v1', 't1', 'a1', 'thumb', 'queued'));
         } finally {

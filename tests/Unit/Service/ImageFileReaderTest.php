@@ -7,6 +7,7 @@ namespace Semitexa\Media\Tests\Unit\Service;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Media\Application\Service\ImageFile\AvifFile;
 use Semitexa\Media\Application\Service\ImageFileReader;
 use Semitexa\Media\Application\Service\ImagickImageProcessor;
 use Semitexa\Media\Domain\Exception\MediaProcessingException;
@@ -102,6 +103,8 @@ final class ImageFileReaderTest extends TestCase
         yield 'a png whose rows are not there' => [self::png(200, 200, '')];
         yield 'a png one row short' => [self::png(4, 4, str_repeat("\0" . str_repeat('abc', 4), 3))];
         yield 'a png with a row filter that does not exist' => [self::png(4, 4, str_repeat("\5" . str_repeat('abc', 4), 4))];
+        yield 'a png with sides no picture has' => [self::png(0xFFFFFFFF, 0xFFFFFFFF, "\0abc")];
+        yield 'an avif with sides no picture has' => [str_replace("ispe\0\0\0\0" . pack('NN', 32, 20), "ispe\0\0\0\0" . pack('NN', 0xFFFFFFFF, 0xFFFFFFFF), (string) base64_decode(self::AVIF))];
         yield 'an avif without a picture' => [substr((string) base64_decode(self::AVIF), 0, 0x121)];
     }
 
@@ -124,6 +127,28 @@ final class ImageFileReaderTest extends TestCase
 
             self::assertSame(2, (new ImageFileReader())->read($png)->height, "in parts of {$size}");
         }
+    }
+
+    /** A property looked for from the first one on, for each item that names it, was 3 s of the processor for 25 KB. */
+    #[Test]
+    public function many_properties_of_an_avif_cost_one_look_each(): void
+    {
+        $box = static fn (string $type, string $in): string => pack('N', strlen($in) + 8) . $type . $in;
+        $last = 0x7F;
+        $list = str_repeat($box('free', ''), $last - 1);
+        $read = static function (string $turn, int $entries) use ($box, $list, $last): array {
+            $given = str_repeat(pack('nC', 1, 255) . str_repeat(chr($last - 1), 254) . chr($last), $entries);
+            $avif = $box('meta', pack('N', 0) . $box('pitm', pack('Nn', 0, 1)) . $box('iprp', $box('ipco', $list . $turn) . $box('ipma', pack('NN', 0, $entries) . $given))) . $box('mdat', 'x');
+            $facts = AvifFile::read($avif, 40, 30);
+
+            return [$facts->width, $facts->height];
+        };
+        self::assertSame([30, 40], $read($box('irot', "\1"), 1), 'the last of them is a turn');
+        self::assertSame([40, 30], $read($box('irot', "\2"), 1), 'upside down is no quarter');
+
+        $since = hrtime(true);
+        self::assertSame([40, 30], $read($box('free', ''), 400));
+        self::assertLessThan(1.0, (hrtime(true) - $since) / 1e9);
     }
 
     /** What a row is filled up with is no pixel. */

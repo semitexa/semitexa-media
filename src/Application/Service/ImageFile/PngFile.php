@@ -55,7 +55,8 @@ final class PngFile
                 $height = $length === 13 ? self::u32($bytes, $at + 12) : 0;
                 [$depth, $colour, $compression, $filter, $interlace] = array_map(ord(...), str_split(substr($bytes, $at + 16, 5)));
                 [$channels, $depths] = self::TYPES[$colour] ?? [0, []];
-                if ($width < 1 || $height < 1 || !in_array($depth, $depths, true) || $compression + $filter !== 0 || $interlace > 1) {
+                // The format has no longer side, and the pixels of two such are still an integer.
+                if ($width < 1 || $height < 1 || max($width, $height) > 0x7FFFFFFF || !in_array($depth, $depths, true) || $compression + $filter !== 0 || $interlace > 1) {
                     throw self::damaged('its header names a picture that cannot be');
                 }
                 $allow($width, $height, $width * $height);
