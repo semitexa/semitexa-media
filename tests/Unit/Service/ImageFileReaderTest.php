@@ -105,7 +105,76 @@ final class ImageFileReaderTest extends TestCase
         yield 'a png with a row filter that does not exist' => [self::png(4, 4, str_repeat("\5" . str_repeat('abc', 4), 4))];
         yield 'a png with sides no picture has' => [self::png(0xFFFFFFFF, 0xFFFFFFFF, "\0abc")];
         yield 'an avif with sides no picture has' => [str_replace("ispe\0\0\0\0" . pack('NN', 32, 20), "ispe\0\0\0\0" . pack('NN', 0xFFFFFFFF, 0xFFFFFFFF), (string) base64_decode(self::AVIF))];
+        yield 'a gif of no version there is' => [(string) preg_replace('/^GIF89a/', 'GIFxyz', "GIF89a\1\0\1\0\x80\0\0\0\0\0\xFF\xFF\xFF,\0\0\0\0\1\0\1\0\0\2\2D\1\0;")];
+        yield 'a png that ends inside its header' => ["\x89PNG\r\n\x1a\n" . self::chunk('IHDR', pack('NN', 10, 10)) . str_repeat("\0", 40)];
+        yield 'a bmp of two planes' => ['BM' . pack('VvvV', 58, 0, 0, 54) . pack('VVVvvVVVVVV', 40, 1, 1, 2, 24, 0, 0, 0, 0, 0, 0) . "abc\0"];
         yield 'an avif without a picture' => [substr((string) base64_decode(self::AVIF), 0, 0x121)];
+    }
+
+    /**
+     * PHP's own reader of sizes knows Flash films too, and unpacks a packed one
+     * whole: this one took all the memory a worker has, and the worker ended.
+     */
+    #[Test]
+    public function a_packed_file_of_another_format_is_not_unpacked(): void
+    {
+        $film = 'CWS' . "\x06" . pack('V', 1 << 30) . gzcompress(str_repeat("\0", 60 << 20), 9);
+        $before = memory_get_usage();
+        memory_reset_peak_usage();
+        foreach ([new ImageFileReader(), new ImagickImageProcessor()] as $reader) {
+            try {
+                $reader instanceof ImageFileReader ? $reader->read($film) : $reader->inspect($film);
+                self::fail('a film is no picture');
+            } catch (MediaProcessingException $e) {
+                self::assertStringContainsString('Not an image in a supported format', $e->getMessage());
+            }
+        }
+        self::assertLessThan(1024 * 1024, memory_get_peak_usage() - $before);
+    }
+
+    /** Numbers a file only names may multiply to more than an integer holds: a TypeError, and no refusal. */
+    #[Test]
+    public function an_animation_of_impossible_size_is_refused(): void
+    {
+        $picture = 'VP8L' . pack('V', 6) . "\x2F" . pack('V', 0) . "\0";
+        $frame = 'ANMF' . pack('V', 16 + strlen($picture)) . str_repeat("\0", 16) . $picture;
+        $in = 'VP8X' . pack('V', 10) . "\2\0\0\0" . str_repeat("\xFF", 6) . str_repeat($frame, 40_000);
+
+        $this->expectException(MediaProcessingException::class);
+        $this->expectExceptionMessage('16777216x16777216');
+        (new ImageFileReader())->read('RIFF' . pack('V', 4 + strlen($in)) . 'WEBP' . $in);
+    }
+
+    /** @return iterable<string, array{string}> files small enough to upload, and slow to follow */
+    public static function slowFiles(): iterable
+    {
+        yield 'gif of small frames' => ["GIF89a\1\0\1\0\x80\0\0\0\0\0\xFF\xFF\xFF" . str_repeat(",\0\0\0\0\1\0\1\0\0\2\2D\1\0", 200_000) . ';'];
+        yield 'jpeg of tables' => ["\xFF\xD8\xFF\xC0" . pack('nCnnC', 17, 8, 10, 10, 3) . "\1\x11\0\2\x11\0\3\x11\0" . str_repeat("\xFF\xC4" . pack('n', 20) . "\x10\1" . str_repeat("\0", 15) . 'a', 200_000)];
+        yield 'png in parts of nothing' => ["\x89PNG\r\n\x1a\n" . self::chunk('IHDR', pack('NNCCCCC', 1, 1, 8, 2, 0, 0, 0)) . str_repeat(self::chunk('IDAT', ''), 400_000)];
+    }
+
+    /** The worker serves other requests too: a file that takes seconds held them all (independent review, semitexa-media#44). */
+    #[Test]
+    #[DataProvider('slowFiles')]
+    public function a_file_slow_to_follow_lets_others_in_between(string $bytes): void
+    {
+        $turns = 0;
+        $took = 0.0;
+        \Swoole\Coroutine\run(static function () use ($bytes, &$turns, &$took): void {
+            $reading = true;
+            \Swoole\Coroutine::create(static function () use (&$reading, &$turns): void {
+                while ($reading) {
+                    $turns++;
+                    \Swoole\Coroutine::sleep(0.001);
+                }
+            });
+            $since = hrtime(true);
+            self::readerTakes($bytes);
+            $took = (hrtime(true) - $since) / 1e9;
+            $reading = false;
+        });
+        self::assertGreaterThan(0.08, $took, 'else it says nothing');
+        self::assertGreaterThanOrEqual(3, $turns);
     }
 
     /**
@@ -139,7 +208,7 @@ final class ImageFileReaderTest extends TestCase
         $read = static function (string $turn, int $entries) use ($box, $list, $last): array {
             $given = str_repeat(pack('nC', 1, 255) . str_repeat(chr($last - 1), 254) . chr($last), $entries);
             $avif = $box('meta', pack('N', 0) . $box('pitm', pack('Nn', 0, 1)) . $box('iprp', $box('ipco', $list . $turn) . $box('ipma', pack('NN', 0, $entries) . $given))) . $box('mdat', 'x');
-            $facts = AvifFile::read($avif, 40, 30);
+            $facts = AvifFile::read($avif, 40, 30, static fn () => null);
 
             return [$facts->width, $facts->height];
         };

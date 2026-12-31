@@ -9,7 +9,8 @@ use Semitexa\Media\Domain\Exception\MediaProcessingException;
 /** Every chunk inside the length the file declares, and the header of each picture in it. */
 final class WebpFile
 {
-    public static function read(string $bytes): ImageFacts
+    /** @param callable(): void $rest called between two steps, so other requests get their turn */
+    public static function read(string $bytes, callable $rest): ImageFacts
     {
         $end = 8 + self::uint($bytes, 4, 4);
         if ($end > strlen($bytes)) {
@@ -17,8 +18,9 @@ final class WebpFile
         }
         $canvas = $orientation = $first = null;
         // Counted, not kept: a file may hold any number of them.
-        $pictures = $drawn = 0;
+        $pictures = $frames = $drawn = 0;
         for ($at = 12; $at + 8 <= $end; $at += 8 + $length + ($length & 1)) {
+            $rest();
             $type = substr($bytes, $at, 4);
             $length = self::uint($bytes, $at + 4, 4);
             $data = $at + 8;
@@ -32,12 +34,13 @@ final class WebpFile
             if ($type === 'VP8X' && $length >= 10) {
                 $canvas = [1 + self::uint($bytes, $data + 4, 3), 1 + self::uint($bytes, $data + 7, 3)];
             } elseif ($type === 'VP8 ' || $type === 'VP8L' || $type === 'ANMF') {
-                $picture = $type === 'ANMF' ? self::frame($bytes, $data, $length, $canvas) : self::picture($bytes, $type, $data, $length);
+                $picture = $type === 'ANMF' ? self::frame($bytes, $data, $length, $canvas, $rest) : self::picture($bytes, $type, $data, $length);
                 if ($pictures === 0 && $canvas !== null && $type !== 'ANMF' && $picture !== $canvas) {
                     throw self::damaged('its picture has another size than it says');
                 }
                 $first ??= $picture;
                 $pictures++;
+                $frames += $type === 'ANMF' ? 1 : 0;
                 $drawn += $picture[0] * $picture[1];
             } elseif ($type === 'EXIF') {
                 $exif = substr($bytes, $data, $length);
@@ -49,20 +52,22 @@ final class WebpFile
         }
         [$width, $height] = $canvas ?? $first;
 
-        // An animation is drawn on a canvas of its own for every frame.
-        return new ImageFacts($width, $height, max($drawn, $width * $height * $pictures), $orientation);
+        // An animation is drawn on a canvas of its own for every frame: of 2^24 by 2^24, a few thousand are no integer any more.
+        return new ImageFacts($width, $height, (int) min(PHP_INT_MAX >> 1, max($drawn, $width * $height * $pictures)), $orientation, max(1, $frames));
     }
 
     /**
      * The picture of one animation frame: of the size the frame says, inside the canvas.
      *
      * @param array{int, int}|null $canvas
+     * @param callable(): void $rest
      * @return array{int, int}
      */
-    private static function frame(string $bytes, int $data, int $size, ?array $canvas): array
+    private static function frame(string $bytes, int $data, int $size, ?array $canvas, callable $rest): array
     {
         $end = $data + $size;
         for ($at = $data + 16; $canvas !== null && $at + 8 <= $end; $at += 8 + $length + ($length & 1)) {
+            $rest();
             $type = substr($bytes, $at, 4);
             $length = self::uint($bytes, $at + 4, 4);
             if ($length > $end - $at - 8) {

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Media\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
+use Semitexa\Core\Attribute\CliOnly;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Media\Domain\Model\MediaVariant;
 use Semitexa\Media\Domain\Contract\ImageProcessorInterface;
@@ -14,6 +15,7 @@ use Semitexa\Media\Domain\Model\VariantGenerationResult;
 use Semitexa\Storage\Contract\StorageObjectStoreInterface;
 
 #[AsService]
+#[CliOnly]
 final class MediaTransformationService
 {
     #[InjectAsReadonly]

@@ -9,12 +9,15 @@ use Semitexa\Core\Attribute\SatisfiesServiceContract;
 use Semitexa\Media\Application\Service\ImageFile\AvifFile;
 use Semitexa\Media\Application\Service\ImageFile\BmpFile;
 use Semitexa\Media\Application\Service\ImageFile\GifFile;
+use Semitexa\Media\Application\Service\ImageFile\ImageFacts;
 use Semitexa\Media\Application\Service\ImageFile\JpegFile;
 use Semitexa\Media\Application\Service\ImageFile\PngFile;
+use Semitexa\Media\Application\Service\ImageFile\Signature;
 use Semitexa\Media\Application\Service\ImageFile\WebpFile;
 use Semitexa\Media\Domain\Contract\ImageReaderInterface;
 use Semitexa\Media\Domain\Exception\MediaProcessingException;
 use Semitexa\Media\Domain\Model\ImageMetadata;
+use Swoole\Coroutine;
 
 /**
  * Size, type and orientation of an uploaded picture, read by PHP alone: a
@@ -28,14 +31,8 @@ final class ImageFileReader implements ImageReaderInterface
     /** What the image's ImageMagick lets a side be: media:work could make no variant of a longer one. */
     private const MAX_SIDE = 16_000;
 
-    private const MIME_TYPES = [
-        IMAGETYPE_JPEG => 'image/jpeg',
-        IMAGETYPE_PNG  => 'image/png',
-        IMAGETYPE_GIF  => 'image/gif',
-        IMAGETYPE_WEBP => 'image/webp',
-        IMAGETYPE_AVIF => 'image/avif',
-        IMAGETYPE_BMP  => 'image/bmp',
-    ];
+    /** Nanoseconds a file is followed before other requests get their turn. */
+    private const WITHOUT_A_REST = 20_000_000;
 
     /** Width x height x frames; ImagickImageProcessor holds the same limit before it draws. */
     #[Config(env: 'MEDIA_MAX_IMAGE_PIXELS', default: 100_000_000)]
@@ -51,26 +48,29 @@ final class ImageFileReader implements ImageReaderInterface
         if ($bytes === '') {
             throw new MediaProcessingException('Cannot process empty image bytes.');
         }
-        $info = @getimagesizefromstring($bytes);
-        $mimeType = $info === false ? null : self::MIME_TYPES[$info[2]] ?? null;
-        if ($info === false || $mimeType === null) {
+        $file = Signature::read($bytes);
+        if ($file === null) {
             throw new MediaProcessingException('Not an image in a supported format (JPEG, PNG, GIF, WebP, AVIF or BMP).');
         }
 
-        $facts = match ($info[2]) {
-            IMAGETYPE_JPEG => JpegFile::read($bytes),
-            IMAGETYPE_PNG  => PngFile::read($bytes, $this->allow(...)),
-            IMAGETYPE_GIF  => GifFile::read($bytes, $this->allow(...)),
-            IMAGETYPE_WEBP => WebpFile::read($bytes),
-            IMAGETYPE_BMP  => BmpFile::read($bytes),
-            default        => AvifFile::read($bytes, $info[0], $info[1]),
+        $rest = self::rest();
+        $facts = match ($file['type']) {
+            IMAGETYPE_JPEG => JpegFile::read($bytes, $rest),
+            IMAGETYPE_PNG  => PngFile::read($bytes, $this->allow(...), $rest),
+            IMAGETYPE_GIF  => GifFile::read($bytes, $this->allow(...), $rest),
+            IMAGETYPE_WEBP => WebpFile::read($bytes, $rest),
+            IMAGETYPE_BMP  => BmpFile::read($bytes, $this->allow(...), $rest),
+            default        => AvifFile::read($bytes, $file['width'], $file['height'], $rest),
         };
         $this->allow($facts->width, $facts->height, $facts->pixels);
+        if ($facts->frames > ImageFacts::MAX_FRAMES) {
+            throw new MediaProcessingException(sprintf('The animation has %d frames, and may have %d.', $facts->frames, ImageFacts::MAX_FRAMES));
+        }
 
         return new ImageMetadata(
             width:       $facts->width,
             height:      $facts->height,
-            mimeType:    $mimeType,
+            mimeType:    Signature::MIME_TYPES[$file['type']],
             sha256:      hash('sha256', $bytes),
             byteSize:    strlen($bytes),
             orientation: match ($facts->orientation) {
@@ -80,6 +80,22 @@ final class ImageFileReader implements ImageReaderInterface
                 default => null,
             },
         );
+    }
+
+    /**
+     * Called between two steps of a file. Following 32 MB made up to be slow
+     * takes up to 13 seconds, in which the worker served nobody else.
+     */
+    private static function rest(): \Closure
+    {
+        $since = hrtime(true);
+
+        return static function () use (&$since): void {
+            if (hrtime(true) - $since > self::WITHOUT_A_REST && Coroutine::getCid() > 0) {
+                Coroutine::sleep(0.001);
+                $since = hrtime(true);
+            }
+        };
     }
 
     private function allow(int $width, int $height, int $pixels): void

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Media\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
+use Semitexa\Core\Attribute\CliOnly;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\WorkerState;
 use Semitexa\Core\Lifecycle\PerRequestStateRegistry;
@@ -26,6 +27,7 @@ use Semitexa\Tenancy\Application\Service\TenantAwareJobSerializer;
 use Symfony\Component\Console\Output\OutputInterface;
 
 #[AsService]
+#[CliOnly]
 final class MediaWorker
 {
     #[InjectAsReadonly]

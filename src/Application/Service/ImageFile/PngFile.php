@@ -19,8 +19,11 @@ final class PngFile
     private const PASSES = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
     private const PIECE = 8192;
 
-    /** @param callable(int, int, int): void $allow told width, height and pixels before a row is unpacked; throws when it is too much */
-    public static function read(string $bytes, callable $allow): ImageFacts
+    /**
+     * @param callable(int, int, int): void $allow told width, height and pixels before a row is unpacked; throws when it is too much
+     * @param callable(): void $rest called between two steps, so other requests get their turn
+     */
+    public static function read(string $bytes, callable $allow, callable $rest): ImageFacts
     {
         $end = strlen($bytes);
         $width = $height = 0;
@@ -32,6 +35,7 @@ final class PngFile
         $toFilter = 0;
         $inflate = null;
         for ($at = 8; ; $at += $length + 12) {
+            $rest();
             if ($at + 12 > $end) {
                 throw self::damaged('it is cut off');
             }
@@ -51,8 +55,11 @@ final class PngFile
                 throw self::damaged('a checksum does not match');
             }
             if ($type === 'IHDR') {
-                $width = $length === 13 ? self::u32($bytes, $at + 8) : 0;
-                $height = $length === 13 ? self::u32($bytes, $at + 12) : 0;
+                if ($length !== 13) {
+                    throw self::damaged('its header names a picture that cannot be');
+                }
+                $width = self::u32($bytes, $at + 8);
+                $height = self::u32($bytes, $at + 12);
                 [$depth, $colour, $compression, $filter, $interlace] = array_map(ord(...), str_split(substr($bytes, $at + 16, 5)));
                 [$channels, $depths] = self::TYPES[$colour] ?? [0, []];
                 // The format has no longer side, and the pixels of two such are still an integer.
@@ -69,6 +76,7 @@ final class PngFile
             } elseif ($type === 'IDAT') {
                 $inflate ??= inflate_init(ZLIB_ENCODING_DEFLATE) ?: throw self::damaged('it cannot be unpacked');
                 for ($from = 0; $from < $length && (isset($rows[$row]) || $toFilter > 0); $from += self::PIECE) {
+                    $rest();
                     $part = inflate_get_status($inflate) === ZLIB_STREAM_END ? '' : @inflate_add($inflate, substr($bytes, $at + 8 + $from, min(self::PIECE, $length - $from)));
                     if ($part === false) {
                         throw self::damaged('its picture cannot be unpacked');

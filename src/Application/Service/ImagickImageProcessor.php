@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Semitexa\Media\Application\Service;
 
+use Semitexa\Core\Attribute\CliOnly;
 use Semitexa\Core\Attribute\Config;
 use Semitexa\Core\Attribute\SatisfiesServiceContract;
+use Semitexa\Media\Application\Service\ImageFile\ImageFacts;
+use Semitexa\Media\Application\Service\ImageFile\Signature;
 use Semitexa\Media\Domain\Contract\ImageProcessorInterface;
 use Semitexa\Media\Domain\Exception\MediaProcessingException;
 use Semitexa\Media\Domain\Enum\OutputFormat;
@@ -13,6 +16,7 @@ use Semitexa\Media\Domain\Enum\ResizeMode;
 use Semitexa\Media\Domain\Model\ImageMetadata;
 use Semitexa\Media\Domain\Model\ImageTransformPreset;
 
+#[CliOnly]
 #[SatisfiesServiceContract(of: ImageProcessorInterface::class)]
 final class ImagickImageProcessor implements ImageProcessorInterface
 {
@@ -239,23 +243,16 @@ final class ImagickImageProcessor implements ImageProcessorInterface
     }
 
     /**
-     * Image types by their signature, read by PHP itself: no ImageMagick
-     * decoder has seen the bytes yet. The ones the image's ImageMagick reads
-     * and its policy.xml allows: TIFF was listed, and the image has no TIFF
-     * coder, so a TIFF passed here and failed in the decoder.
-     */
-    private const WEB_RASTER_TYPES = [IMAGETYPE_JPEG, IMAGETYPE_PNG, IMAGETYPE_GIF, IMAGETYPE_WEBP, IMAGETYPE_AVIF, IMAGETYPE_BMP];
-
-    /**
      * ImageMagick picked a decoder by sniffing the bytes, among the 215 the
      * image builds in (XPM, PCX, PNM…, under its default open policy), and
      * an upload declared image/jpeg went through whichever matched. Only the
-     * formats a web page shows reach it now.
+     * formats a web page shows reach it now, told by their signature: no
+     * ImageMagick decoder has seen the bytes yet. They are the ones the image's
+     * ImageMagick reads and its policy.xml allows; it has no TIFF coder.
      */
     private static function assertWebRasterFormat(string $bytes): void
     {
-        $info = @getimagesizefromstring($bytes);
-        if ($info === false || !in_array($info[2], self::WEB_RASTER_TYPES, true)) {
+        if (Signature::read($bytes) === null) {
             throw new MediaProcessingException('Not an image in a supported format (JPEG, PNG, GIF, WebP, AVIF or BMP).');
         }
     }
@@ -276,6 +273,10 @@ final class ImagickImageProcessor implements ImageProcessorInterface
             $probe = new \Imagick();
             $probe->pingImageBlob($bytes);
             $pixels = $width = $height = 0;
+            $frames = $probe->getNumberImages();
+            if ($frames > ImageFacts::MAX_FRAMES) {
+                throw new MediaProcessingException(sprintf('The animation has %d frames, and may have %d.', $frames, ImageFacts::MAX_FRAMES));
+            }
             foreach ($probe as $frame) {
                 $width = max($width, $frame->getImageWidth());
                 $height = max($height, $frame->getImageHeight());

@@ -13,7 +13,11 @@ final class BmpFile
     /** Rows packed by run length. */
     private const PACKED = [1, 2];
 
-    public static function read(string $bytes): ImageFacts
+    /**
+     * @param callable(int, int, int): void $allow told width, height and pixels before a row is looked at; throws when it is too much
+     * @param callable(): void $rest called between two steps, so other requests get their turn
+     */
+    public static function read(string $bytes, callable $allow, callable $rest): ImageFacts
     {
         $end = strlen($bytes);
         if ($end < 26) {
@@ -29,23 +33,29 @@ final class BmpFile
         $height = $old ? self::uint($bytes, 20, 2) : abs(self::int32($bytes, 22));
         $bits = self::uint($bytes, $old ? 24 : 28, 2);
         $kind = $old ? 0 : self::uint($bytes, 30, 4);
-        if ($width < 1 || $height < 1 || !in_array($bits, [1, 2, 4, 8, 16, 24, 32], true) || !in_array($kind, [...self::PLAIN, ...self::PACKED], true)) {
+        $planes = self::uint($bytes, $old ? 22 : 26, 2);
+        if ($width < 1 || $height < 1 || $planes !== 1 || !in_array($bits, [1, 2, 4, 8, 16, 24, 32], true) || !in_array($kind, [...self::PLAIN, ...self::PACKED], true)) {
             throw self::damaged('its header names a picture that cannot be');
         }
+        $allow($width, $height, $width * $height);
         $plain = in_array($kind, self::PLAIN, true);
         $needed = $plain ? intdiv($width * $bits + 31, 32) * 4 * $height : 1;
         if (($declared !== 0 && $declared !== $end) || $pixelsAt + $needed > $end) {
             throw self::damaged('it is not as long as it says');
         }
         if (!$old && $bits <= 8 && $plain) {
-            self::assertColours($bytes, $pixelsAt, $width, $height, $bits, self::uint($bytes, 46, 4));
+            self::assertColours($bytes, $pixelsAt, $width, $height, $bits, self::uint($bytes, 46, 4), $rest);
         }
 
         return new ImageFacts($width, $height, $width * $height);
     }
 
-    /** Every pixel names a colour the palette has; 0 colours means a whole palette. */
-    private static function assertColours(string $bytes, int $at, int $width, int $height, int $bits, int $colours): void
+    /**
+     * Every pixel names a colour the palette has; 0 colours means a whole palette.
+     *
+     * @param callable(): void $rest
+     */
+    private static function assertColours(string $bytes, int $at, int $width, int $height, int $bits, int $colours, callable $rest): void
     {
         if ($colours > 1 << $bits) {
             throw self::damaged('its palette cannot be');
@@ -55,12 +65,13 @@ final class BmpFile
         }
         // A row is filled up to four bytes, and its last byte may hold fewer pixels than fit: neither is a pixel.
         $whole = intdiv($width * $bits, 8);
-        $rest = $width * $bits % 8;
+        $over = $width * $bits % 8;
         $seen = [];
         for ($row = 0, $next = intdiv($width * $bits + 31, 32) * 4; $row < $height; $row++, $at += $next) {
+            $rest();
             $seen += count_chars(substr($bytes, $at, $whole), 1);
-            if ($rest > 0) {
-                $seen[ord($bytes[$at + $whole]) & 0xFF << 8 - $rest] = 1;
+            if ($over > 0) {
+                $seen[ord($bytes[$at + $whole]) & 0xFF << 8 - $over] = 1;
             }
         }
         foreach (array_keys($seen) as $byte) {

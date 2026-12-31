@@ -14,10 +14,13 @@ final class AvifFile
 {
     private const UPRIGHT = 1;
 
-    /** @param int $width as PHP reads it, before the turn */
-    public static function read(string $bytes, int $width, int $height): ImageFacts
+    /**
+     * @param int $width as PHP reads it, before the turn
+     * @param callable(): void $rest called between two steps, so other requests get their turn
+     */
+    public static function read(string $bytes, int $width, int $height, callable $rest): ImageFacts
     {
-        ['meta' => $meta, 'mdat' => $data] = self::boxes($bytes, [0, strlen($bytes)], ['meta', 'mdat']);
+        ['meta' => $meta, 'mdat' => $data] = self::boxes($bytes, [0, strlen($bytes)], ['meta', 'mdat'], $rest);
         if ($width < 1 || $height < 1 || $meta === null || $data === null) {
             throw self::damaged('it has no picture');
         }
@@ -25,8 +28,8 @@ final class AvifFile
             throw self::damaged('its header names a picture that cannot be');
         }
         // meta is a box with a version, four bytes before what is in it.
-        ['pitm' => $primary, 'iprp' => $properties] = self::boxes($bytes, [$meta[0] + 4, $meta[1]], ['pitm', 'iprp']);
-        if ($primary !== null && $properties !== null && self::isTurned($bytes, self::number($bytes, $primary[0] + 4, $primary[1], self::isLong($bytes, $primary) ? 4 : 2), $properties)) {
+        ['pitm' => $primary, 'iprp' => $properties] = self::boxes($bytes, [$meta[0] + 4, $meta[1]], ['pitm', 'iprp'], $rest);
+        if ($primary !== null && $properties !== null && self::isTurned($bytes, self::number($bytes, $primary[0] + 4, $primary[1], self::isLong($bytes, $primary) ? 4 : 2), $properties, $rest)) {
             [$width, $height] = [$height, $width];
         }
 
@@ -37,10 +40,11 @@ final class AvifFile
      * Whether the properties given to $item have a quarter turn among them.
      *
      * @param array{int, int} $properties
+     * @param callable(): void $rest
      */
-    private static function isTurned(string $bytes, int $item, array $properties): bool
+    private static function isTurned(string $bytes, int $item, array $properties, callable $rest): bool
     {
-        ['ipco' => $list, 'ipma' => $given] = self::boxes($bytes, $properties, ['ipco', 'ipma']);
+        ['ipco' => $list, 'ipma' => $given] = self::boxes($bytes, $properties, ['ipco', 'ipma'], $rest);
         if ($list === null || $given === null) {
             return false;
         }
@@ -50,6 +54,7 @@ final class AvifFile
         $entries = self::number($bytes, $at + 4, $end, 4);
         $turns = self::quarterTurns($bytes, $list);
         for ($at += 8; $entries > 0 && $at < $end; $entries--) {
+            $rest();
             $id = self::number($bytes, $at, $end, $idSize);
             $count = self::number($bytes, $at + $idSize, $end, 1);
             for ($at += $idSize + 1; $count > 0; $count--, $at += $indexSize) {
@@ -93,12 +98,14 @@ final class AvifFile
      * @template T of string
      * @param array{int, int} $within
      * @param list<T> $wanted
+     * @param callable(): void $rest
      * @return array<T, array{int, int}|null>
      */
-    private static function boxes(string $bytes, array $within, array $wanted): array
+    private static function boxes(string $bytes, array $within, array $wanted, callable $rest): array
     {
         $found = array_fill_keys($wanted, null);
         for ([$at, $end] = $within; $at < $end; $at = $next) {
+            $rest();
             [$from, $next] = self::box($bytes, $at, $end);
             $type = substr($bytes, $at + 4, 4);
             if (array_key_exists($type, $found)) {

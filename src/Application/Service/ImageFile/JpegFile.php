@@ -27,11 +27,15 @@ final class JpegFile
     private ?int $orientation = null;
     private bool $whole = false;
 
-    private function __construct(private readonly string $bytes) {}
+    private function __construct(
+        private readonly string $bytes,
+        private readonly \Closure $rest,
+    ) {}
 
-    public static function read(string $bytes): ImageFacts
+    /** @param \Closure(): void $rest called between two steps, so other requests get their turn */
+    public static function read(string $bytes, \Closure $rest): ImageFacts
     {
-        return (new self($bytes))->facts();
+        return (new self($bytes, $rest))->facts();
     }
 
     private function facts(): ImageFacts
@@ -73,6 +77,7 @@ final class JpegFile
     private function nextMarker(int $at): int
     {
         while (($at = strpos($this->bytes, "\xFF", $at)) !== false) {
+            ($this->rest)();
             $at += strspn($this->bytes, "\xFF", $at);
             if (($this->bytes[$at] ?? '') !== "\0") {
                 return $at;
