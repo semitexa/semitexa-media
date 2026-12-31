@@ -29,6 +29,8 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
     /** @var array<int, callable|int> */
     private array $signals = [];
     private bool $async = false;
+    /** @var array<int, int> */
+    private array $blocked = [];
 
     protected function setUp(): void
     {
@@ -40,6 +42,8 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
         // media:work takes them over, as a process of its own may. Without pcntl it leaves them.
         if (function_exists('pcntl_async_signals')) {
             $this->async = pcntl_async_signals();
+            pcntl_sigprocmask(SIG_SETMASK, [], $this->blocked);
+            pcntl_sigprocmask(SIG_SETMASK, $this->blocked);
             foreach ([SIGTERM, SIGINT] as $signal) {
                 $this->signals[$signal] = pcntl_signal_get_handler($signal);
             }
@@ -56,6 +60,8 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
         }
         if (function_exists('pcntl_async_signals')) {
             pcntl_async_signals($this->async);
+            // pcntl_signal() lets through the signal it is given.
+            pcntl_sigprocmask(SIG_SETMASK, $this->blocked);
         }
     }
 
