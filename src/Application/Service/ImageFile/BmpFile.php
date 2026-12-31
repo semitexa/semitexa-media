@@ -1,0 +1,84 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Media\Application\Service\ImageFile;
+
+use Semitexa\Media\Domain\Exception\MediaProcessingException;
+
+final class BmpFile
+{
+    /** Rows of plain pixels, whose length is known. */
+    private const PLAIN = [0, 3, 6];
+    /** Rows packed by run length. */
+    private const PACKED = [1, 2];
+
+    public static function read(string $bytes): ImageFacts
+    {
+        $end = strlen($bytes);
+        if ($end < 26) {
+            throw self::damaged('it is cut off');
+        }
+        $declared = self::uint($bytes, 2, 4);
+        $pixelsAt = self::uint($bytes, 10, 4);
+        $old = self::uint($bytes, 14, 4) === 12;
+        if (!$old && $end < 54) {
+            throw self::damaged('it is cut off');
+        }
+        $width = $old ? self::uint($bytes, 18, 2) : self::int32($bytes, 18);
+        $height = $old ? self::uint($bytes, 20, 2) : abs(self::int32($bytes, 22));
+        $bits = self::uint($bytes, $old ? 24 : 28, 2);
+        $kind = $old ? 0 : self::uint($bytes, 30, 4);
+        if ($width < 1 || $height < 1 || !in_array($bits, [1, 2, 4, 8, 16, 24, 32], true) || !in_array($kind, [...self::PLAIN, ...self::PACKED], true)) {
+            throw self::damaged('its header names a picture that cannot be');
+        }
+        $needed = in_array($kind, self::PLAIN, true) ? intdiv($width * $bits + 31, 32) * 4 * $height : 1;
+        if (($declared !== 0 && $declared !== $end) || $pixelsAt + $needed > $end) {
+            throw self::damaged('it is not as long as it says');
+        }
+        if (!$old && $bits <= 8 && $needed > 1) {
+            self::assertColours(substr($bytes, $pixelsAt, $needed), $bits, self::uint($bytes, 46, 4));
+        }
+
+        return new ImageFacts($width, $height, $width * $height);
+    }
+
+    /** Every pixel names a colour the palette has; 0 colours means a whole palette. */
+    private static function assertColours(string $pixels, int $bits, int $colours): void
+    {
+        if ($colours > 1 << $bits) {
+            throw self::damaged('its palette cannot be');
+        }
+        if ($colours === 0 || $colours === 1 << $bits) {
+            return;
+        }
+        foreach (array_keys(count_chars($pixels, 1)) as $byte) {
+            for ($shift = 0; $shift < 8; $shift += $bits) {
+                if (($byte >> $shift & (1 << $bits) - 1) >= $colours) {
+                    throw self::damaged('a pixel has a colour the palette does not');
+                }
+            }
+        }
+    }
+
+    private static function uint(string $bytes, int $at, int $size): int
+    {
+        for ($value = 0, $i = 0; $i < $size; $i++) {
+            $value |= ord($bytes[$at + $i]) << 8 * $i;
+        }
+
+        return $value;
+    }
+
+    private static function int32(string $bytes, int $at): int
+    {
+        $value = self::uint($bytes, $at, 4);
+
+        return $value >= 1 << 31 ? $value - (1 << 32) : $value;
+    }
+
+    private static function damaged(string $how): MediaProcessingException
+    {
+        return new MediaProcessingException("The BMP is damaged: {$how}.");
+    }
+}

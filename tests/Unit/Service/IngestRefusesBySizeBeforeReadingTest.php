@@ -10,7 +10,7 @@ use Semitexa\Media\Application\Service\MediaCollectionPolicyResolver;
 use Semitexa\Media\Application\Service\MediaCollectionRegistry;
 use Semitexa\Media\Application\Service\MediaIngestService;
 use Semitexa\Media\Application\Service\MediaMetadataExtractor;
-use Semitexa\Media\Domain\Contract\ImageProcessorInterface;
+use Semitexa\Media\Domain\Contract\ImageReaderInterface;
 use Semitexa\Media\Domain\Exception\MediaIngestException;
 use Semitexa\Storage\Contract\StorageObjectStoreInterface;
 use Semitexa\Storage\Value\StoredObjectDescriptor;
@@ -149,13 +149,13 @@ final class IngestRefusesBySizeBeforeReadingTest extends TestCase
     {
         $service = $this->service($store);
         $inspected = null;
-        $processor = self::createStub(ImageProcessorInterface::class);
-        $processor->method('inspect')->willReturnCallback(static function (string $bytes) use (&$inspected): never {
+        $processor = self::createStub(ImageReaderInterface::class);
+        $processor->method('read')->willReturnCallback(static function (string $bytes) use (&$inspected): never {
             $inspected = strlen($bytes);
             throw new \RuntimeException('stop here');
         });
         $extractor = (new \ReflectionClass(MediaMetadataExtractor::class))->newInstanceWithoutConstructor();
-        (new \ReflectionProperty($extractor, 'imageProcessor'))->setValue($extractor, $processor);
+        (new \ReflectionProperty($extractor, 'imageReader'))->setValue($extractor, $processor);
         (new \ReflectionProperty($service, 'metadataExtractor'))->setValue($service, $extractor);
         try {
             $service->ingestStoredObject($object, $collection, 'tenant-a');

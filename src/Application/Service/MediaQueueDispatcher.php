@@ -26,6 +26,13 @@ final class MediaQueueDispatcher
 
     public function dispatch(string $assetId, MediaVariant $variant): void
     {
+        $transportName = $this->config->workerTransport() ?: QueueConfig::defaultTransport();
+        if (QueueConfig::isProcessLocal($transportName)) {
+            // No other process reads that queue. The queued row is the job:
+            // media:work takes it from the table (MediaWorker::run()).
+            return;
+        }
+
         $message = new QueuedMediaTransformMessage(
             assetId:    $assetId,
             variantKey: $variant->getVariantKey(),
@@ -34,7 +41,7 @@ final class MediaQueueDispatcher
 
         // Wrapped now, under the caller's tenant; published below.
         $payload = json_encode(TenantAwareJobSerializer::wrap($message->jsonSerialize()), JSON_THROW_ON_ERROR);
-        $transport = QueueTransportRegistry::create($this->config->workerTransport() ?: QueueConfig::defaultTransport());
+        $transport = QueueTransportRegistry::create($transportName);
         $publish = function () use ($transport, $payload): void {
             $transport->publish($this->config->workerQueue(), $payload);
         };

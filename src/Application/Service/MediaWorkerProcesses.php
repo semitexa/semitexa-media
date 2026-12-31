@@ -13,8 +13,8 @@ use Semitexa\Core\Queue\WorkerProcess;
 use Semitexa\Media\Configuration\MediaConfig;
 
 /**
- * media:work on the queue MediaQueueDispatcher publishes variant jobs to.
- * Nothing when that queue is in-memory: no worker can read it there.
+ * media:work on the queue MediaQueueDispatcher publishes variant jobs to;
+ * without one (EVENTS_ASYNC=0) it takes the queued variants from their table.
  */
 #[AsService]
 #[AsWorkerProcessSource]
@@ -27,7 +27,7 @@ final class MediaWorkerProcesses implements WorkerProcessSourceInterface
     {
         $transport = $this->config->workerTransport() ?: QueueConfig::defaultTransport();
         if (QueueConfig::isProcessLocal($transport)) {
-            return [];
+            return [new WorkerProcess(['media:work'])];
         }
 
         $queue = $this->config->workerQueue();

@@ -46,11 +46,12 @@ final class MediaWorkerProcessesTest extends TestCase
     }
 
     #[Test]
-    public function a_queue_only_this_process_can_read_gets_no_worker(): void
+    public function without_a_queue_the_worker_takes_the_variants_from_their_table(): void
     {
         putenv('EVENTS_ASYNC=0');
 
-        self::assertSame([], $this->lines(transport: '', queue: 'media'));
+        self::assertSame(['5 media:work'], $this->lines(transport: '', queue: 'media'));
+        self::assertNull($this->processes('', 'media')[0]->reads, 'no other kind of worker is in its way');
     }
 
     /** So worker:processes can refuse another kind of worker on the media queue (tk-nats-consumer-name-collision). */

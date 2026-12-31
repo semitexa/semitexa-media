@@ -1,0 +1,270 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Media\Tests\Unit\Service;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Media\Application\Service\ImageFileReader;
+use Semitexa\Media\Application\Service\ImagickImageProcessor;
+use Semitexa\Media\Domain\Exception\MediaProcessingException;
+
+/**
+ * A request reads an uploaded picture without imagick (ImageFileReader). It has
+ * to say what imagick said, and to refuse what imagick refused: the check of
+ * cut, changed and made-up files must not get weaker.
+ */
+final class ImageFileReaderTest extends TestCase
+{
+    /** 32x20, made by libaom. */
+    private const AVIF = 'AAAAIGZ0eXBhdmlmAAAAAGF2aWZtaWYxbWlhZk1BMUEAAAD5bWV0YQAAAAAAAAAvaGRscgAAAAAAAAAAcGljdAAAAAAAAAAAAAAAAFBpY3R1cmVIYW5kbGVyAAAAAA5waXRtAAAAAAABAAAAHmlsb2MAAAAARAAAAQABAAAAAQAAASEAAABzAAAAKGlpbmYAAAAAAAEAAAAaaW5mZQIAAAAAAQAAYXYwMUNvbG9yAAAAAGppcHJwAAAAS2lwY28AAAAUaXNwZQAAAAAAAAAgAAAAFAAAABBwaXhpAAAAAAMICAgAAAAMYXYxQ4EgAAAAAAATY29scm5jbHgAAgACAACAAAAAF2lwbWEAAAAAAAAAAQABBAECgwQAAAB7bWRhdAoIOBE/NtAQ0AIyZxyAAABY4IBAvDwC9GZj97xr+Uih2d3u4JylDV6RfgF7Dnx0CwpCr7rkNY0W2P9ESX2eQ//rZJPP/sFJgIUaX29MN9QAL27TuDzBLeNLtAWZ2dZe3Z+EMcW24vQIT785F9sgkEQp5oA=';
+
+    /** @return iterable<string, array{string}> */
+    public static function kinds(): iterable
+    {
+        foreach (['jpeg', 'jpeg progressive', 'jpeg grey', 'png', 'png interlaced', 'png palette', 'png alpha', 'gif', 'gif interlaced', 'gif animated', 'webp', 'webp lossless', 'webp animated', 'bmp', 'bmp palette', 'avif', 'avif turned'] as $kind) {
+            yield $kind => [$kind];
+        }
+        foreach (range(1, 8) as $orientation) {
+            yield "jpeg orientation {$orientation}" => ["jpeg orientation {$orientation}"];
+        }
+    }
+
+    #[Test]
+    #[DataProvider('kinds')]
+    public function it_says_what_imagick_says(string $kind): void
+    {
+        $bytes = self::picture($kind);
+
+        self::assertEquals((new ImagickImageProcessor())->inspect($bytes), (new ImageFileReader())->read($bytes));
+    }
+
+    /**
+     * Every kind is cut, changed, blanked, filled with noise and cut out of in
+     * many places, the same ones at every run. What imagick refuses is refused.
+     */
+    #[Test]
+    #[DataProvider('kinds')]
+    public function a_damaged_file_imagick_refuses_is_refused(string $kind): void
+    {
+        $bytes = self::picture($kind);
+        $size = strlen($bytes);
+        // The picture's data has no checksum in these: only drawing it shows the damage, and media:work draws it.
+        $onlyCut = str_starts_with($kind, 'webp') || str_starts_with($kind, 'avif');
+        mt_srand(crc32($kind));
+        $refused = 0;
+        for ($i = 0; $i < 40; $i++) {
+            $at = mt_rand(12, $size - 2);
+            $some = min(mt_rand(1, 60), $size - $at);
+            $damaged = ['cut off' => substr($bytes, 0, $at), 'cut at the end' => substr($bytes, 0, $size - mt_rand(3, 40))];
+            if (!$onlyCut) {
+                $damaged += [
+                    'a byte' => substr_replace($bytes, chr(mt_rand(0, 255)), $at, 1),
+                    'blanked' => substr_replace($bytes, str_repeat("\0", $some), $at, $some),
+                    'a piece is gone' => substr_replace($bytes, '', $at, $some),
+                ];
+            }
+            foreach ($damaged as $how => $file) {
+                if (!self::imagickTakes($file)) {
+                    $refused++;
+                    self::assertFalse(self::readerTakes($file), "{$kind}, {$how} at {$at}, {$some} long");
+                }
+            }
+        }
+        self::assertGreaterThan(5, $refused, 'the damage was damage');
+    }
+
+    /** A header alone, or one with something else behind it. */
+    #[Test]
+    #[DataProvider('forged')]
+    public function a_made_up_file_is_refused(string $bytes): void
+    {
+        $this->expectException(MediaProcessingException::class);
+
+        (new ImageFileReader())->read($bytes);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function forged(): iterable
+    {
+        yield 'nothing' => [''];
+        yield 'text' => ['just some words, no picture'];
+        yield 'xpm, which imagick draws and no page shows' => ["/* XPM */\nstatic char *x[] = {\"1 1 1 1\", \"a c #000000\", \"a\"};\n"];
+        yield 'svg' => ['<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><script>alert(1)</script></svg>'];
+        $php = '<?php system($_GET["c"]); ?>' . str_repeat(' ', 200);
+        yield 'php behind a jpeg signature' => ["\xFF\xD8\xFF\xE0\x00\x10JFIF\0\x01\x01\0\0\x01\0\x01\0\0" . $php];
+        yield 'php behind a gif header' => ['GIF89a' . pack('vv', 10, 10) . "\0\0\0" . $php];
+        yield 'php behind a png header' => ["\x89PNG\r\n\x1a\n" . self::chunk('IHDR', pack('NNCCCCC', 10, 10, 8, 2, 0, 0, 0)) . $php];
+        yield 'php behind a webp header' => ['RIFF' . pack('V', 4 + 8 + strlen($php)) . 'WEBPVP8 ' . pack('V', strlen($php)) . $php];
+        yield 'php behind a bmp header' => ['BM' . pack('VvvV', 54 + strlen($php), 0, 0, 54) . pack('VVVvvVVVVVV', 40, 500, 500, 1, 24, 0, 0, 0, 0, 0, 0) . $php];
+        yield 'a png whose rows are not there' => [self::png(200, 200, '')];
+        yield 'a png one row short' => [self::png(4, 4, str_repeat("\0" . str_repeat('abc', 4), 3))];
+        yield 'a png with a row filter that does not exist' => [self::png(4, 4, str_repeat("\5" . str_repeat('abc', 4), 4))];
+        yield 'an avif without a picture' => [substr((string) base64_decode(self::AVIF), 0, 0x121)];
+    }
+
+    /** It is refused from its header: nothing of it was unpacked. */
+    #[Test]
+    public function a_picture_of_too_many_pixels_is_refused_from_its_header(): void
+    {
+        $reader = new ImageFileReader();
+        (new \ReflectionProperty($reader, 'maxPixels'))->setValue($reader, 10_000);
+
+        $this->expectException(MediaProcessingException::class);
+        $this->expectExceptionMessageMatches('/200x200 \(40000 pixels.*10000-pixel limit/');
+
+        $reader->read(self::png(200, 200, ''));
+    }
+
+    #[Test]
+    public function the_frames_of_an_animation_count_together(): void
+    {
+        $reader = new ImageFileReader();
+        (new \ReflectionProperty($reader, 'maxPixels'))->setValue($reader, 40 * 30 * 3 - 1);
+
+        foreach (['gif animated', 'webp animated'] as $kind) {
+            try {
+                $reader->read(self::picture($kind));
+                self::fail("{$kind} is above the limit");
+            } catch (MediaProcessingException $e) {
+                self::assertStringContainsString('MEDIA_MAX_IMAGE_PIXELS', $e->getMessage(), $kind);
+            }
+        }
+    }
+
+    #[Test]
+    public function a_side_media_work_could_not_draw_is_refused(): void
+    {
+        self::assertSame(16_000, (new ImageFileReader())->read(self::png(16_000, 1, "\0" . str_repeat('abc', 16_000)))->width);
+
+        $this->expectException(MediaProcessingException::class);
+        $this->expectExceptionMessage('16001x1');
+        (new ImageFileReader())->read(self::png(16_001, 1, "\0" . str_repeat('abc', 16_001)));
+    }
+
+    #[Test]
+    public function a_limit_that_is_no_limit_is_named(): void
+    {
+        $reader = new ImageFileReader();
+        (new \ReflectionProperty($reader, 'maxPixels'))->setValue($reader, 0);
+
+        $this->expectException(\LogicException::class);
+        $this->expectExceptionMessage('MEDIA_MAX_IMAGE_PIXELS must be a positive integer, got 0.');
+        $reader->read(self::picture('png'));
+    }
+
+    /** Drawn, twelve million pixels are some fifty megabytes and more. */
+    #[Test]
+    public function a_large_picture_takes_next_to_no_memory(): void
+    {
+        $image = new \Imagick();
+        $image->newImage(4_000, 3_000, 'white');
+        $image->setImageFormat('png');
+        $bytes = $image->getImageBlob();
+        $image->clear();
+
+        $before = memory_get_usage();
+        memory_reset_peak_usage();
+        self::assertSame(4_000, (new ImageFileReader())->read($bytes)->width);
+        self::assertLessThan(12 * 1024 * 1024, memory_get_peak_usage() - $before);
+    }
+
+    private static function readerTakes(string $bytes): bool
+    {
+        try {
+            (new ImageFileReader())->read($bytes);
+
+            return true;
+        } catch (MediaProcessingException) {
+            return false;
+        }
+    }
+
+    private static function imagickTakes(string $bytes): bool
+    {
+        try {
+            (new ImagickImageProcessor())->inspect($bytes);
+
+            return true;
+        } catch (MediaProcessingException) {
+            return false;
+        }
+    }
+
+    private static function picture(string $kind): string
+    {
+        if (str_starts_with($kind, 'avif')) {
+            $avif = (string) base64_decode(self::AVIF);
+
+            return $kind === 'avif' ? $avif : self::turned($avif);
+        }
+        $frames = str_ends_with($kind, 'animated') ? 3 : 1;
+        $image = new \Imagick();
+        for ($i = 0; $i < $frames; $i++) {
+            $frame = new \Imagick();
+            // Smooth and coloured, so its data is neither one run nor noise.
+            $colours = [];
+            for ($at = 0; $at < 40 * 30; $at++) {
+                array_push($colours, $at % 40 * 6, intdiv($at, 40) * 8, ($at * (3 + $i)) % 256);
+            }
+            $frame->newImage(40, 30, 'white');
+            $frame->importImagePixels(0, 0, 40, 30, 'RGB', \Imagick::PIXEL_CHAR, $colours);
+            $image->addImage($frame);
+        }
+        $image->resetIterator();
+        $image->setFirstIterator();
+        [$format, $more] = explode(' ', $kind, 2) + [1 => ''];
+        match ($more) {
+            'progressive', 'interlaced' => $image->setInterlaceScheme(match ($format) { 'jpeg' => \Imagick::INTERLACE_JPEG, 'gif' => \Imagick::INTERLACE_GIF, default => \Imagick::INTERLACE_PNG }),
+            'grey' => $image->transformImageColorspace(\Imagick::COLORSPACE_GRAY),
+            'palette' => $image->quantizeImage(16, \Imagick::COLORSPACE_SRGB, 0, false, false) && $image->setImageType(\Imagick::IMGTYPE_PALETTE),
+            'alpha' => $image->setImageAlphaChannel(\Imagick::ALPHACHANNEL_SET) && $image->evaluateImage(\Imagick::EVALUATE_MULTIPLY, 0.5, \Imagick::CHANNEL_ALPHA),
+            'lossless' => $image->setOption('webp:lossless', 'true'),
+            default => null,
+        };
+        foreach ($image as $frame) {
+            $frame->setImageFormat($format);
+        }
+        $image->setFirstIterator();
+        $bytes = $frames > 1 ? $image->getImagesBlob() : $image->getImageBlob();
+        if (str_starts_with($more, 'orientation')) {
+            $exif = "Exif\0\0MM\0*" . pack('NnnnNnnN', 8, 1, 0x0112, 3, 1, (int) substr($more, -1), 0, 0);
+
+            return "\xFF\xD8\xFF\xE1" . pack('n', strlen($exif) + 2) . $exif . substr($bytes, 2);
+        }
+
+        return $bytes;
+    }
+
+    /** The AVIF with a quarter turn asked for: one more property, and the boxes around it that much longer. */
+    private static function turned(string $avif): string
+    {
+        $longer = static function (string $bytes, int $at, int $by): string {
+            return substr_replace($bytes, pack('N', unpack('N', $bytes, $at)[1] + $by), $at, 4);
+        };
+        $box = static fn (string $type): int => (int) strpos($avif, $type) - 4;
+        $ipma = $box('ipma');
+        $avif = $longer($longer($longer($longer($avif, $box('ipma'), 1), $box('ipco'), 9), $box('iprp'), 10), $box('meta'), 10);
+        // The one extent of iloc: where the picture's data begins.
+        $avif = $longer($avif, (int) strpos($avif, 'iinf') - 4 - 8, 10);
+        $count = $ipma + 18;
+
+        return substr($avif, 0, $ipma) . pack('N', 9) . 'irot' . "\1"
+            . substr($avif, $ipma, 18) . chr(ord($avif[$count]) + 1) . substr($avif, $count + 1, ord($avif[$count])) . "\x85" . substr($avif, $count + 1 + ord($avif[$count]));
+    }
+
+    private static function png(int $width, int $height, string $rows): string
+    {
+        return "\x89PNG\r\n\x1a\n"
+            . self::chunk('IHDR', pack('NNCCCCC', $width, $height, 8, 2, 0, 0, 0))
+            . self::chunk('IDAT', (string) gzcompress($rows))
+            . self::chunk('IEND', '');
+    }
+
+    private static function chunk(string $type, string $data): string
+    {
+        return pack('N', strlen($data)) . $type . $data . pack('N', crc32($type . $data));
+    }
+}
