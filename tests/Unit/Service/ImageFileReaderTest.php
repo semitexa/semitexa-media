@@ -105,6 +105,100 @@ final class ImageFileReaderTest extends TestCase
         yield 'an avif without a picture' => [substr((string) base64_decode(self::AVIF), 0, 0x121)];
     }
 
+    /**
+     * An encoder cuts the picture's data where it likes, and the last row may
+     * come in many pieces (review, semitexa-media#44).
+     */
+    #[Test]
+    public function a_png_in_many_small_parts_is_whole(): void
+    {
+        mt_srand(3);
+        $row = "\0";
+        for ($i = 0; $i < 12_000; $i++) {
+            $row .= chr(mt_rand(0, 255));
+        }
+        $data = (string) gzcompress($row . $row);
+        foreach ([strlen($data), 9_000, 700, 8, 1] as $size) {
+            $parts = implode('', array_map(static fn (string $part): string => self::chunk('IDAT', $part), str_split($data, $size)));
+            $png = "\x89PNG\r\n\x1a\n" . self::chunk('IHDR', pack('NNCCCCC', 4_000, 2, 8, 2, 0, 0, 0)) . $parts . self::chunk('IEND', '');
+
+            self::assertSame(2, (new ImageFileReader())->read($png)->height, "in parts of {$size}");
+        }
+    }
+
+    /** What a row is filled up with is no pixel. */
+    #[Test]
+    public function the_filling_of_a_bmp_row_names_no_colour(): void
+    {
+        foreach ([[8, 1, "\0\xFF\xFF\xFF"], [1, 3, "\x1F\xFF\xFF\xFF"], [4, 1, "\x0F\xFF\xFF\xFF"]] as [$bits, $width, $row]) {
+            self::assertSame($width, (new ImageFileReader())->read(self::bmp($bits, $width, $row))->width, "{$bits} bits");
+        }
+
+        $this->expectException(MediaProcessingException::class);
+        (new ImageFileReader())->read(self::bmp(8, 1, "\1\0\0\0"));
+    }
+
+    /** Only the turn the picture itself was given counts, not one that lies in the file. */
+    #[Test]
+    public function an_avif_turn_given_to_nobody_turns_nothing(): void
+    {
+        $turned = self::picture('avif turned');
+        // The picture's fifth property is the turn; the fourth, its colours, given twice.
+        $given = (int) strpos($turned, 'ipma') + 4 + 8 + 3 + 4;
+        self::assertSame("\x85", $turned[$given]);
+        $turned[$given] = "\x04";
+
+        self::assertSame(20, (new ImageFileReader())->read(self::picture('avif turned'))->width);
+        self::assertSame(32, (new ImageFileReader())->read($turned)->width);
+    }
+
+    /** The size is checked, and the picture behind it is another one. */
+    #[Test]
+    public function a_webp_that_says_another_size_than_its_picture_is_refused(): void
+    {
+        $picture = substr(self::picture('webp'), 12);
+        $webp = static fn (int $width, int $height): string => 'RIFF' . pack('V', 4 + 18 + strlen($picture)) . 'WEBP'
+            . 'VP8X' . pack('V', 10) . "\0\0\0\0" . substr(pack('V', $width - 1), 0, 3) . substr(pack('V', $height - 1), 0, 3) . $picture;
+
+        self::assertSame(40, (new ImageFileReader())->read($webp(40, 30))->width);
+        self::assertTrue(self::imagickTakes($webp(40, 30)));
+        self::assertFalse(self::imagickTakes($webp(1, 1)));
+
+        $this->expectException(MediaProcessingException::class);
+        $this->expectExceptionMessage('another size than it says');
+        (new ImageFileReader())->read($webp(1, 1));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function filesOfManyParts(): iterable
+    {
+        $webp = str_repeat('VP8L' . pack('V', 6) . "\x2F" . pack('V', 0) . "\0", 300_000);
+        yield 'webp of 1x1 pictures' => ['RIFF' . pack('V', 4 + strlen($webp)) . 'WEBP' . $webp];
+        yield 'gif with a comment in blocks of one byte' => [
+            "GIF89a\1\0\1\0\x80\0\0\0\0\0\xFF\xFF\xFF!\xFE" . str_repeat("\1a", 2_000_000) . "\0,\0\0\0\0\1\0\1\0\0\2\2D\1\0;",
+        ];
+        $boxes = '';
+        for ($i = 0; $i < 300_000; $i++) {
+            $boxes .= pack('NN', 8, 0x61000000 + $i);
+        }
+        yield 'avif with boxes of all names' => [(string) base64_decode(self::AVIF) . $boxes];
+        yield 'png in parts of nothing' => [str_replace("\0\0\0\0IEND", str_repeat(self::chunk('IDAT', ''), 200_000) . "\0\0\0\0IEND", self::png(1, 1, "\0abc"))];
+    }
+
+    /**
+     * Small in pixels, and made of parts without number: kept one by one, they
+     * filled the worker's memory (review, semitexa-media#44).
+     */
+    #[Test]
+    #[DataProvider('filesOfManyParts')]
+    public function a_file_of_many_parts_takes_no_memory_for_them(string $bytes): void
+    {
+        $before = memory_get_usage();
+        memory_reset_peak_usage();
+        self::assertGreaterThan(0, (new ImageFileReader())->read($bytes)->width);
+        self::assertLessThan(3 * 1024 * 1024, memory_get_peak_usage() - $before);
+    }
+
     /** It is refused from its header: nothing of it was unpacked. */
     #[Test]
     public function a_picture_of_too_many_pixels_is_refused_from_its_header(): void
@@ -253,6 +347,12 @@ final class ImageFileReaderTest extends TestCase
 
         return substr($avif, 0, $ipma) . pack('N', 9) . 'irot' . "\1"
             . substr($avif, $ipma, 18) . chr(ord($avif[$count]) + 1) . substr($avif, $count + 1, ord($avif[$count])) . "\x85" . substr($avif, $count + 1 + ord($avif[$count]));
+    }
+
+    /** One row, a palette of one colour. */
+    private static function bmp(int $bits, int $width, string $row): string
+    {
+        return 'BM' . pack('VvvV', 62, 0, 0, 58) . pack('VVVvvVVVVVV', 40, $width, 1, 1, $bits, 0, 4, 0, 0, 1, 0) . "\0\0\0\0" . $row;
     }
 
     private static function png(int $width, int $height, string $rows): string

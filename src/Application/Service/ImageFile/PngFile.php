@@ -28,6 +28,7 @@ final class PngFile
         $palette = false;
         $rows = [];
         $row = 0;
+        // Bytes to the next row's filter; behind the last one, what is still missing of it.
         $toFilter = 0;
         $inflate = null;
         for ($at = 8; ; $at += $length + 12) {
@@ -66,7 +67,7 @@ final class PngFile
                 $orientation = ExifOrientation::of(substr($bytes, $at + 8, $length));
             } elseif ($type === 'IDAT') {
                 $inflate ??= inflate_init(ZLIB_ENCODING_DEFLATE) ?: throw self::damaged('it cannot be unpacked');
-                for ($from = 0; $from < $length && isset($rows[$row]); $from += self::PIECE) {
+                for ($from = 0; $from < $length && (isset($rows[$row]) || $toFilter > 0); $from += self::PIECE) {
                     $part = inflate_get_status($inflate) === ZLIB_STREAM_END ? '' : @inflate_add($inflate, substr($bytes, $at + 8 + $from, min(self::PIECE, $length - $from)));
                     if ($part === false) {
                         throw self::damaged('its picture cannot be unpacked');
@@ -83,7 +84,6 @@ final class PngFile
                     $toFilter -= $size;
                 }
             } elseif ($type === 'IEND') {
-                // $toFilter bytes of the last row are still missing when it is above 0.
                 if (!$palette || $inflate === null || isset($rows[$row]) || $toFilter > 0) {
                     throw self::damaged('its picture is not whole');
                 }

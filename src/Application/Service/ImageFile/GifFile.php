@@ -28,7 +28,7 @@ final class GifFile
         // The closing byte is often lost and never missed; a frame has to be there.
         while ($at < $end && $bytes[$at] !== ';') {
             if ($bytes[$at] === '!') {
-                self::blocks($bytes, $at + 2, $at);
+                self::blocks($bytes, $at + 2, $at, false);
             } elseif ($bytes[$at] === ',' && $at + 10 < $end) {
                 $area = self::u16($bytes, $at + 5) * self::u16($bytes, $at + 7);
                 if ($area < 1) {
@@ -44,7 +44,7 @@ final class GifFile
                     throw self::damaged('a frame is not whole');
                 }
                 $tables[$bits] ??= array_fill(0, (1 << $bits) + 2, 1) + array_fill(0, 4096, 2);
-                if (!self::fills(self::blocks($bytes, $at + 1, $at), $bits, $area, $own ?: $shared ?: 256, $tables[$bits])) {
+                if (!self::fills(self::blocks($bytes, $at + 1, $at, true), $bits, $area, $own ?: $shared ?: 256, $tables[$bits])) {
                     throw self::damaged('a frame is not whole');
                 }
             } else {
@@ -58,16 +58,18 @@ final class GifFile
         return new ImageFacts($width, $height, max($pixels, $width * $height));
     }
 
-    /** The data of the blocks that begin at $from, joined; $at is moved behind them. */
-    private static function blocks(string $bytes, int $from, int &$at): string
+    /** The data of the blocks that begin at $from, joined if it is asked for; $at is moved behind them. */
+    private static function blocks(string $bytes, int $from, int &$at, bool $joined): string
     {
         $end = strlen($bytes);
-        $data = [];
+        $data = '';
         while ($from < $end && ($size = ord($bytes[$from])) > 0) {
             if ($from + $size >= $end) {
                 throw self::damaged('it is cut off');
             }
-            $data[] = substr($bytes, $from + 1, $size);
+            if ($joined) {
+                $data .= substr($bytes, $from + 1, $size);
+            }
             $from += $size + 1;
         }
         if ($from >= $end) {
@@ -75,7 +77,7 @@ final class GifFile
         }
         $at = $from + 1;
 
-        return implode('', $data);
+        return $data;
     }
 
     /** The palette's size, 0 without one. */

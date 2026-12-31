@@ -15,59 +15,72 @@ final class WebpFile
         if ($end > strlen($bytes)) {
             throw self::damaged('it is cut off');
         }
-        $canvas = $orientation = null;
-        $pictures = [];
+        $canvas = $orientation = $first = null;
+        // Counted, not kept: a file may hold any number of them.
+        $pictures = $drawn = 0;
         for ($at = 12; $at + 8 <= $end; $at += 8 + $length + ($length & 1)) {
             $type = substr($bytes, $at, 4);
             $length = self::uint($bytes, $at + 4, 4);
             $data = $at + 8;
             if ($length > $end - $data) {
                 // Behind a still picture nothing is missed; an animation lacks a frame.
-                if ($pictures !== [] && $type !== 'ANMF') {
+                if ($pictures > 0 && $type !== 'ANMF') {
                     break;
                 }
                 throw self::damaged('it is cut off');
             }
             if ($type === 'VP8X' && $length >= 10) {
                 $canvas = [1 + self::uint($bytes, $data + 4, 3), 1 + self::uint($bytes, $data + 7, 3)];
-            } elseif ($type === 'VP8 ' || $type === 'VP8L') {
-                $pictures[] = self::picture($bytes, $type, $data, $length);
-            } elseif ($type === 'ANMF') {
-                $picture = $length >= 24 ? self::frame($bytes, $data + 16, $data + $length) : null;
-                if ($picture === null || $picture !== [1 + self::uint($bytes, $data + 6, 3), 1 + self::uint($bytes, $data + 9, 3)]) {
-                    throw self::damaged('a frame is not whole');
+            } elseif ($type === 'VP8 ' || $type === 'VP8L' || $type === 'ANMF') {
+                $picture = $type === 'ANMF' ? self::frame($bytes, $data, $length, $canvas) : self::picture($bytes, $type, $data, $length);
+                if ($pictures === 0 && $canvas !== null && $type !== 'ANMF' && $picture !== $canvas) {
+                    throw self::damaged('its picture has another size than it says');
                 }
-                $pictures[] = $picture;
+                $first ??= $picture;
+                $pictures++;
+                $drawn += $picture[0] * $picture[1];
             } elseif ($type === 'EXIF') {
                 $exif = substr($bytes, $data, $length);
                 $orientation = ExifOrientation::of(str_starts_with($exif, "Exif\0\0") ? substr($exif, 6) : $exif);
             }
         }
-        if ($pictures === []) {
+        if ($first === null) {
             throw self::damaged('it has no picture');
         }
-        [$width, $height] = $canvas ?? $pictures[0];
-        $drawn = array_sum(array_map(static fn (array $picture): int => $picture[0] * $picture[1], $pictures));
+        [$width, $height] = $canvas ?? $first;
 
         // An animation is drawn on a canvas of its own for every frame.
-        return new ImageFacts($width, $height, max($drawn, $width * $height * count($pictures)), $orientation);
+        return new ImageFacts($width, $height, max($drawn, $width * $height * $pictures), $orientation);
     }
 
-    /** @return array{int, int}|null the picture among the chunks of one animation frame */
-    private static function frame(string $bytes, int $at, int $end): ?array
+    /**
+     * The picture of one animation frame: of the size the frame says, inside the canvas.
+     *
+     * @param array{int, int}|null $canvas
+     * @return array{int, int}
+     */
+    private static function frame(string $bytes, int $data, int $size, ?array $canvas): array
     {
-        for (; $at + 8 <= $end; $at += 8 + $length + ($length & 1)) {
+        $end = $data + $size;
+        for ($at = $data + 16; $canvas !== null && $at + 8 <= $end; $at += 8 + $length + ($length & 1)) {
             $type = substr($bytes, $at, 4);
             $length = self::uint($bytes, $at + 4, 4);
             if ($length > $end - $at - 8) {
-                return null;
+                break;
             }
             if ($type === 'VP8 ' || $type === 'VP8L') {
-                return self::picture($bytes, $type, $at + 8, $length);
+                $picture = self::picture($bytes, $type, $at + 8, $length);
+                if ($picture !== [1 + self::uint($bytes, $data + 6, 3), 1 + self::uint($bytes, $data + 9, 3)]
+                    || 2 * self::uint($bytes, $data, 3) + $picture[0] > $canvas[0]
+                    || 2 * self::uint($bytes, $data + 3, 3) + $picture[1] > $canvas[1]) {
+                    break;
+                }
+
+                return $picture;
             }
         }
 
-        return null;
+        throw self::damaged('a frame is not whole');
     }
 
     /** @return array{int, int} */

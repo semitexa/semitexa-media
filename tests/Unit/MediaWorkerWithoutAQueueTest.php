@@ -26,6 +26,9 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
 {
     /** @var array<string, string|false> */
     private array $env = [];
+    /** @var array<int, callable|int> */
+    private array $signals = [];
+    private bool $async = false;
 
     protected function setUp(): void
     {
@@ -34,6 +37,11 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
             putenv($key);
         }
         putenv('EVENTS_ASYNC=0');
+        // media:work takes them over, as a process of its own may.
+        $this->async = pcntl_async_signals();
+        foreach ([SIGTERM, SIGINT] as $signal) {
+            $this->signals[$signal] = pcntl_signal_get_handler($signal);
+        }
     }
 
     protected function tearDown(): void
@@ -41,6 +49,10 @@ final class MediaWorkerWithoutAQueueTest extends TestCase
         foreach ($this->env as $key => $value) {
             putenv($value === false ? $key : "{$key}={$value}");
         }
+        foreach ($this->signals as $signal => $handler) {
+            pcntl_signal($signal, $handler);
+        }
+        pcntl_async_signals($this->async);
     }
 
     #[Test]

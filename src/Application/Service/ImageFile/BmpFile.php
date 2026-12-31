@@ -32,19 +32,20 @@ final class BmpFile
         if ($width < 1 || $height < 1 || !in_array($bits, [1, 2, 4, 8, 16, 24, 32], true) || !in_array($kind, [...self::PLAIN, ...self::PACKED], true)) {
             throw self::damaged('its header names a picture that cannot be');
         }
-        $needed = in_array($kind, self::PLAIN, true) ? intdiv($width * $bits + 31, 32) * 4 * $height : 1;
+        $plain = in_array($kind, self::PLAIN, true);
+        $needed = $plain ? intdiv($width * $bits + 31, 32) * 4 * $height : 1;
         if (($declared !== 0 && $declared !== $end) || $pixelsAt + $needed > $end) {
             throw self::damaged('it is not as long as it says');
         }
-        if (!$old && $bits <= 8 && $needed > 1) {
-            self::assertColours(substr($bytes, $pixelsAt, $needed), $bits, self::uint($bytes, 46, 4));
+        if (!$old && $bits <= 8 && $plain) {
+            self::assertColours($bytes, $pixelsAt, $width, $height, $bits, self::uint($bytes, 46, 4));
         }
 
         return new ImageFacts($width, $height, $width * $height);
     }
 
     /** Every pixel names a colour the palette has; 0 colours means a whole palette. */
-    private static function assertColours(string $pixels, int $bits, int $colours): void
+    private static function assertColours(string $bytes, int $at, int $width, int $height, int $bits, int $colours): void
     {
         if ($colours > 1 << $bits) {
             throw self::damaged('its palette cannot be');
@@ -52,7 +53,17 @@ final class BmpFile
         if ($colours === 0 || $colours === 1 << $bits) {
             return;
         }
-        foreach (array_keys(count_chars($pixels, 1)) as $byte) {
+        // A row is filled up to four bytes, and its last byte may hold fewer pixels than fit: neither is a pixel.
+        $whole = intdiv($width * $bits, 8);
+        $rest = $width * $bits % 8;
+        $seen = [];
+        for ($row = 0, $next = intdiv($width * $bits + 31, 32) * 4; $row < $height; $row++, $at += $next) {
+            $seen += count_chars(substr($bytes, $at, $whole), 1);
+            if ($rest > 0) {
+                $seen[ord($bytes[$at + $whole]) & 0xFF << 8 - $rest] = 1;
+            }
+        }
+        foreach (array_keys($seen) as $byte) {
             for ($shift = 0; $shift < 8; $shift += $bits) {
                 if (($byte >> $shift & (1 << $bits) - 1) >= $colours) {
                     throw self::damaged('a pixel has a colour the palette does not');
