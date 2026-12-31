@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Media\Application\Service;
 
 use Semitexa\Core\Attribute\AsDoctorCheck;
+use Semitexa\Core\Attribute\CliOnly;
 use Semitexa\Core\Contract\DoctorCheckInterface;
 use Semitexa\Core\Support\DoctorResult;
 
@@ -15,6 +16,7 @@ use Semitexa\Core\Support\DoctorResult;
  * the first real transform. This check makes it a one-line diagnosis.
  */
 #[AsDoctorCheck(name: 'media.imagick-coders', package: 'semitexa/media')]
+#[CliOnly]
 final class ImagickCodersDoctorCheck implements DoctorCheckInterface
 {
     private const REQUIRED_FORMATS = ['WEBP', 'JPEG', 'PNG'];

@@ -6,6 +6,7 @@ namespace Semitexa\Media\Tests\Unit\Service;
 
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
+use Semitexa\Media\Application\Service\ImageFileReader;
 use Semitexa\Media\Application\Service\ImagickImageProcessor;
 use Semitexa\Media\Domain\Exception\MediaProcessingException;
 
@@ -74,6 +75,23 @@ final class ImagickPixelFloodTest extends TestCase
         $image->setImageFormat('bmp3');
 
         self::assertSame('image/bmp', (new ImagickImageProcessor())->inspect($image->getImageBlob())->mimeType);
+    }
+
+    /** ImageMagick looks for each frame from the first one on: 52 000 of them in a GIF of 1 MB took minutes. */
+    #[Test]
+    public function an_animation_of_too_many_frames_is_refused_by_both(): void
+    {
+        $gif = static fn (int $frames): string => "GIF89a\1\0\1\0\x80\0\0\0\0\0\xFF\xFF\xFF" . str_repeat(",\0\0\0\0\1\0\1\0\0\2\2D\1\0", $frames) . ';';
+        self::assertSame(1, (new ImagickImageProcessor())->inspect($gif(400))->width);
+        self::assertSame(1, (new ImageFileReader())->read($gif(5_000))->width);
+        foreach ([(new ImagickImageProcessor())->inspect(...), (new ImageFileReader())->read(...)] as $read) {
+            try {
+                $read($gif(5_001));
+                self::fail('one too many');
+            } catch (MediaProcessingException $e) {
+                self::assertStringContainsString('has 5001 frames, and may have 5000', $e->getMessage());
+            }
+        }
     }
 
     #[Test]

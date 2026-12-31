@@ -8,6 +8,7 @@ use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Queue\QueueConfig;
 use Semitexa\Core\Queue\QueueTransportRegistry;
+use Semitexa\Core\Queue\WorkWaits;
 use Semitexa\Media\Domain\Model\MediaVariant;
 use Semitexa\Media\Configuration\MediaConfig;
 use Semitexa\Media\Domain\Model\QueuedMediaTransformMessage;
@@ -26,6 +27,19 @@ final class MediaQueueDispatcher
 
     public function dispatch(string $assetId, MediaVariant $variant): void
     {
+        $transportName = $this->config->workerTransport() ?: QueueConfig::defaultTransport();
+        $transaction = isset($this->orm) ? $this->orm->getTransactionManager() : null;
+        $transaction = $transaction?->isActive() ? $transaction : null;
+        if (QueueConfig::isProcessLocal($transportName)) {
+            // No other process reads that queue. The queued row is the job:
+            // media:work takes it from the table (MediaWorker::run()). Told of
+            // it only once the row can be seen.
+            $tell = static fn() => WorkWaits::for('media:work');
+            $transaction !== null ? $transaction->afterCommit($tell) : $tell();
+
+            return;
+        }
+
         $message = new QueuedMediaTransformMessage(
             assetId:    $assetId,
             variantKey: $variant->getVariantKey(),
@@ -34,7 +48,7 @@ final class MediaQueueDispatcher
 
         // Wrapped now, under the caller's tenant; published below.
         $payload = json_encode(TenantAwareJobSerializer::wrap($message->jsonSerialize()), JSON_THROW_ON_ERROR);
-        $transport = QueueTransportRegistry::create($this->config->workerTransport() ?: QueueConfig::defaultTransport());
+        $transport = QueueTransportRegistry::create($transportName);
         $publish = function () use ($transport, $payload): void {
             $transport->publish($this->config->workerQueue(), $payload);
         };
@@ -44,8 +58,7 @@ final class MediaQueueDispatcher
         // was dropped as "asset not found", and the variant was never made; a
         // rollback still left it behind. The database queue joins the
         // transaction itself, and stays in it.
-        $transaction = isset($this->orm) ? $this->orm->getTransactionManager() : null;
-        if ($transaction !== null && $transaction->isActive() && !$transport instanceof DatabaseQueueTransport) {
+        if ($transaction !== null && !$transport instanceof DatabaseQueueTransport) {
             $transaction->afterCommit($publish);
 
             return;

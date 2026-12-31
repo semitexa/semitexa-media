@@ -6,7 +6,7 @@ namespace Semitexa\Media\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
-use Semitexa\Media\Domain\Contract\ImageProcessorInterface;
+use Semitexa\Media\Domain\Contract\ImageReaderInterface;
 use Semitexa\Media\Domain\Exception\MediaIngestException;
 use Semitexa\Media\Domain\Model\ImageMetadata;
 
@@ -14,7 +14,7 @@ use Semitexa\Media\Domain\Model\ImageMetadata;
 final class MediaMetadataExtractor
 {
     #[InjectAsReadonly]
-    protected ImageProcessorInterface $imageProcessor;
+    protected ImageReaderInterface $imageReader;
 
     /**
      * Extract metadata from raw image bytes.
@@ -28,13 +28,10 @@ final class MediaMetadataExtractor
         }
 
         try {
-            $metadata = $this->imageProcessor->inspect($bytes);
+            return $this->imageReader->read($bytes);
         } catch (\Throwable $e) {
             throw new MediaIngestException("Failed to inspect image: {$e->getMessage()}", $e);
         }
-
-        // Recompute hash if not already set (should be set by processor)
-        return $metadata;
     }
 
     /**

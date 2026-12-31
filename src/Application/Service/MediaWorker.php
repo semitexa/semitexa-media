@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Semitexa\Media\Application\Service;
 
 use Semitexa\Core\Attribute\AsService;
+use Semitexa\Core\Attribute\CliOnly;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\WorkerState;
 use Semitexa\Core\Lifecycle\PerRequestStateRegistry;
+use Semitexa\Core\Lifecycle\StopSignals;
 use Semitexa\Core\Support\CoroutineLocal;
 use Semitexa\Media\Domain\Model\MediaAsset;
 use Semitexa\Media\Domain\Model\MediaVariant;
@@ -25,6 +27,7 @@ use Semitexa\Tenancy\Application\Service\TenantAwareJobSerializer;
 use Symfony\Component\Console\Output\OutputInterface;
 
 #[AsService]
+#[CliOnly]
 final class MediaWorker
 {
     #[InjectAsReadonly]
@@ -50,16 +53,30 @@ final class MediaWorker
     #[WorkerState('Console output of one media CLI process (media:work, media:drain, media:import); no HTTP worker calls setOutput().')]
     private ?OutputInterface $output = null;
     private string $workerId = '';
+    #[WorkerState('A stop asked of one media CLI process by its signal; no HTTP worker drains variants.')]
+    private bool $stopping = false;
+    private const LOOK_AGAIN_SECONDS = 5;
 
     public function setOutput(?OutputInterface $output): void
     {
         $this->output = $output;
     }
 
-    public function run(?string $transportName, ?string $queueName = null): void
+    /**
+     * @param bool $untilIdle end when no variant waits, instead of waiting for more; only without a queue
+     */
+    public function run(?string $transportName, ?string $queueName = null, bool $untilIdle = false): void
     {
         $this->initializeWorkerId();
-        $this->currentTransport = $transportName ?: QueueConfig::defaultTransport();
+        $this->currentTransport = $transportName ?: ($this->config->workerTransport() ?: QueueConfig::defaultTransport());
+        if (QueueConfig::isProcessLocal($this->currentTransport)) {
+            $this->runFromTheTable($untilIdle);
+
+            return;
+        }
+        if ($untilIdle) {
+            throw new \InvalidArgumentException("--until-idle works without a queue only, and variants go to '{$this->currentTransport}': run media:work without it.");
+        }
         $queue = $queueName ?: $this->config->workerQueue();
         $this->currentQueue = $queue;
 
@@ -71,6 +88,37 @@ final class MediaWorker
         $transport->consume($queue, function (string $payload): void {
             $this->processPayload($payload);
         });
+    }
+
+    /**
+     * EVENTS_ASYNC=0: no process can read another's in-memory queue, and none
+     * is needed, since every variant to make is a row with its own claim.
+     */
+    private function runFromTheTable(bool $untilIdle): void
+    {
+        StopSignals::install(function (): void {
+            $this->stopping = true;
+        }, fn (string $message) => $this->log($message), 'the variant in hand');
+        if (!$untilIdle) {
+            $this->log("Media worker started (no queue: variants are taken from the database, worker={$this->workerId})");
+        }
+        while (!$this->stopping) {
+            try {
+                $made = $this->drain(1);
+            } finally {
+                // As after a message, see processPayload().
+                PerRequestStateRegistry::resetAll();
+                CoroutineLocal::endRequest();
+            }
+            if ($made['processed'] + $made['failed'] > 0) {
+                continue;
+            }
+            if ($untilIdle) {
+                return;
+            }
+            // Cut short by the signal.
+            sleep(self::LOOK_AGAIN_SECONDS);
+        }
     }
 
     /**

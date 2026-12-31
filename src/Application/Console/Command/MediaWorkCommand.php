@@ -11,6 +11,7 @@ use Semitexa\Media\Application\Service\MediaWorker;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputArgument;
 use Symfony\Component\Console\Input\InputInterface;
+use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 
@@ -36,6 +37,11 @@ final class MediaWorkCommand extends BaseCommand
                 mode:        InputArgument::OPTIONAL,
                 description: 'Queue name (default: media)',
                 default:     null,
+            )
+            ->addOption(
+                name:        'until-idle',
+                mode:        InputOption::VALUE_NONE,
+                description: 'Make the variants that wait, then exit (EVENTS_ASYNC=0: variants are taken from the database)',
             );
     }
 
@@ -45,7 +51,10 @@ final class MediaWorkCommand extends BaseCommand
         $transport = $input->getArgument('transport');
         $queue     = $input->getArgument('queue');
 
-        $io->title('Media worker');
+        $untilIdle = $input->getOption('until-idle') === true;
+        if (!$untilIdle) {
+            $io->title('Media worker');
+        }
 
         try {
             // MediaCollectionPolicyResolver, MediaTransformationService and
@@ -57,7 +66,7 @@ final class MediaWorkCommand extends BaseCommand
             // now sees the boot-time-populated registry rather than the empty
             // freshly-`new`d one the previous code passed in.
             $this->worker->setOutput($output);
-            $this->worker->run($transport, $queue);
+            $this->worker->run(is_string($transport) ? $transport : null, is_string($queue) ? $queue : null, $untilIdle);
         } catch (\Throwable $e) {
             $io->error('Media worker failed: ' . $e->getMessage());
             return Command::FAILURE;
