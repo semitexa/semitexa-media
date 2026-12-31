@@ -7,7 +7,7 @@ next release tag. This file is machine-read by `update:changelog` and the OS
 
 It begins after 2026.12.30.0435; what earlier releases changed is in their tags and pull requests.
 
-## Unreleased
+## 2026.12.31.2212 — 2026-12-31
 
 ### Added
 - With `EVENTS_ASYNC=0` the worker container makes the variants of uploaded pictures: `media:work` takes them from the database. They waited for `media:drain` before.
