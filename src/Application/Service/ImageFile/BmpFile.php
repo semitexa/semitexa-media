@@ -10,8 +10,8 @@ final class BmpFile
 {
     /** Rows of plain pixels, whose length is known. */
     private const PLAIN = [0, 3, 6];
-    /** Rows packed by run length. */
-    private const PACKED = [1, 2];
+    /** Rows packed by run length, and the bits a pixel has there. */
+    private const PACKED = [1 => 8, 2 => 4];
 
     /**
      * @param callable(int, int, int): void $allow told width, height and pixels before a row is looked at; throws when it is too much
@@ -34,35 +34,91 @@ final class BmpFile
         $bits = self::uint($bytes, $old ? 24 : 28, 2);
         $kind = $old ? 0 : self::uint($bytes, 30, 4);
         $planes = self::uint($bytes, $old ? 22 : 26, 2);
-        if ($width < 1 || $height < 1 || $planes !== 1 || !in_array($bits, [1, 2, 4, 8, 16, 24, 32], true) || !in_array($kind, [...self::PLAIN, ...self::PACKED], true)) {
+        if ($width < 1 || $height < 1 || $planes !== 1 || !in_array($bits, [1, 2, 4, 8, 16, 24, 32], true) || !in_array($kind, self::PLAIN, true) && (self::PACKED[$kind] ?? 0) !== $bits) {
             throw self::damaged('its header names a picture that cannot be');
         }
         $allow($width, $height, $width * $height);
         $plain = in_array($kind, self::PLAIN, true);
         $needed = $plain ? intdiv($width * $bits + 31, 32) * 4 * $height : 1;
-        if (($declared !== 0 && $declared !== $end) || $pixelsAt + $needed > $end) {
+        // A side of more than eight pixels for each byte is what imagick takes for a header alone.
+        if (($declared !== 0 && $declared !== $end) || $pixelsAt + $needed > $end || max($width, $height) > 8 * $end) {
             throw self::damaged('it is not as long as it says');
         }
-        if (!$old && $bits <= 8 && $plain) {
-            self::assertColours($bytes, $pixelsAt, $width, $height, $bits, self::uint($bytes, 46, 4), $rest);
+        $colours = $old || $bits > 8 ? 0 : self::uint($bytes, 46, 4);
+        if ($colours > 1 << $bits) {
+            throw self::damaged('its palette cannot be');
+        }
+        $colours = $colours ?: 1 << min($bits, 8);
+        if (!$plain) {
+            self::assertPackedRows($bytes, $pixelsAt, $width, $height, $bits, $colours, $rest);
+        } elseif ($bits <= 8 && $colours < 1 << $bits) {
+            self::assertColours($bytes, $pixelsAt, $width, $height, $bits, $colours, $rest);
         }
 
         return new ImageFacts($width, $height, $width * $height);
     }
 
     /**
-     * Every pixel names a colour the palette has; 0 colours means a whole palette.
+     * Followed to the last row, or to the mark that ends the picture, which
+     * may come once the last pixel is there: imagick refuses an earlier one.
+     *
+     * @param callable(): void $rest
+     */
+    private static function assertPackedRows(string $bytes, int $at, int $width, int $height, int $bits, int $colours, callable $rest): void
+    {
+        $end = strlen($bytes);
+        // The colours of a byte: one, or one in each half of it.
+        $isKnown = static fn (int $byte): bool => $bits === 8 ? $byte < $colours : $byte >> 4 < $colours && ($byte & 0x0F) < $colours;
+        for ($row = $column = 0, $steps = 1; $row < $height; $steps++) {
+            if (($steps & 0xFFF) === 0) {
+                $rest();
+            }
+            if ($at + 2 > $end) {
+                throw self::damaged('its rows are cut off');
+            }
+            $count = ord($bytes[$at]);
+            $what = ord($bytes[$at + 1]);
+            $at += 2;
+            if ($count > 0) {
+                if (!$isKnown($count === 1 && $bits === 4 ? $what & 0xF0 : $what)) {
+                    throw self::damaged('a pixel has a colour the palette does not');
+                }
+                $column += $count;
+            } elseif ($what === 0) {
+                $row++;
+                $column = 0;
+            } elseif ($what === 1) {
+                if ($row * $width + $column < $width * $height) {
+                    throw self::damaged('its rows are cut off');
+                }
+
+                return;
+            } elseif ($what === 2 && $at + 2 <= $end) {
+                // So many pixels to the right, and so many rows on.
+                $column += ord($bytes[$at]);
+                $row += ord($bytes[$at + 1]);
+                $at += 2;
+            } else {
+                // So many pixels one by one, filled up to two bytes.
+                $length = $bits === 8 ? $what : $what + 1 >> 1;
+                for ($i = 0; $i < $length && $at + $i < $end; $i++) {
+                    if (!$isKnown($bits === 4 && $i * 2 + 1 === $what ? ord($bytes[$at + $i]) & 0xF0 : ord($bytes[$at + $i]))) {
+                        throw self::damaged('a pixel has a colour the palette does not');
+                    }
+                }
+                $column += $what;
+                $at += $length + ($length & 1);
+            }
+        }
+    }
+
+    /**
+     * Every pixel names a colour the palette has.
      *
      * @param callable(): void $rest
      */
     private static function assertColours(string $bytes, int $at, int $width, int $height, int $bits, int $colours, callable $rest): void
     {
-        if ($colours > 1 << $bits) {
-            throw self::damaged('its palette cannot be');
-        }
-        if ($colours === 0 || $colours === 1 << $bits) {
-            return;
-        }
         // A row is filled up to four bytes, and its last byte may hold fewer pixels than fit: neither is a pixel.
         $whole = intdiv($width * $bits, 8);
         $over = $width * $bits % 8;

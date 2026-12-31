@@ -33,11 +33,14 @@ final class GifFile
             if ($bytes[$at] === '!') {
                 self::blocks($bytes, $at + 2, $at, false, $rest);
             } elseif ($bytes[$at] === ',' && $at + 10 < $end) {
-                $area = self::u16($bytes, $at + 5) * self::u16($bytes, $at + 7);
+                $across = self::u16($bytes, $at + 5);
+                $down = self::u16($bytes, $at + 7);
+                $area = $across * $down;
                 if ($area < 1) {
                     throw self::damaged('a frame has no size');
                 }
-                $allow($width, $height, $pixels += $area);
+                // A frame may be larger than the animation says it is, and is drawn whole.
+                $allow(max($width, $across), max($height, $down), $pixels += $area);
                 $frames++;
                 $own = self::colours(ord($bytes[$at + 9]));
                 $at += 10 + 3 * $own;

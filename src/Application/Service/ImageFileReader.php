@@ -18,6 +18,7 @@ use Semitexa\Media\Domain\Contract\ImageReaderInterface;
 use Semitexa\Media\Domain\Exception\MediaProcessingException;
 use Semitexa\Media\Domain\Model\ImageMetadata;
 use Swoole\Coroutine;
+use Swoole\Event;
 
 /**
  * Size, type and orientation of an uploaded picture, read by PHP alone: a
@@ -84,7 +85,9 @@ final class ImageFileReader implements ImageReaderInterface
 
     /**
      * Called between two steps of a file. Following 32 MB made up to be slow
-     * takes up to 13 seconds, in which the worker served nobody else.
+     * takes up to 13 seconds, in which the worker served nobody else. Not a
+     * sleep: its millisecond counts from before the work, so each rest took as
+     * long as the work, and a sound file twice its time.
      */
     private static function rest(): \Closure
     {
@@ -92,7 +95,16 @@ final class ImageFileReader implements ImageReaderInterface
 
         return static function () use (&$since): void {
             if (hrtime(true) - $since > self::WITHOUT_A_REST && Coroutine::getCid() > 0) {
-                Coroutine::sleep(0.001);
+                $reading = Coroutine::getCid();
+                $waits = true;
+                Event::defer(static function () use ($reading, &$waits): void {
+                    /** @var bool $waits false where the request was cancelled: it goes on by itself, and nobody is to be woken */
+                    if ($waits) {
+                        Coroutine::resume($reading);
+                    }
+                });
+                Coroutine::yield();
+                $waits = false;
                 $since = hrtime(true);
             }
         };

@@ -7,7 +7,7 @@ namespace Semitexa\Media\Application\Service\ImageFile;
 /** What a picture file says of itself, and what its structure confirms. */
 final readonly class ImageFacts
 {
-    /** ImageMagick looks for each frame from the first one on: 5 000 take it a second, 20 000 half a minute. */
+    /** ImageMagick looks for each frame from the first one on: 5 000 take it one to three seconds, 20 000 half a minute. */
     public const MAX_FRAMES = 5_000;
 
     /**

@@ -25,7 +25,7 @@ final class ImageFileReaderTest extends TestCase
     /** @return iterable<string, array{string}> */
     public static function kinds(): iterable
     {
-        foreach (['jpeg', 'jpeg progressive', 'jpeg grey', 'png', 'png interlaced', 'png palette', 'png alpha', 'gif', 'gif interlaced', 'gif animated', 'webp', 'webp lossless', 'webp animated', 'bmp', 'bmp palette', 'avif', 'avif turned'] as $kind) {
+        foreach (['jpeg', 'jpeg progressive', 'jpeg grey', 'png', 'png interlaced', 'png palette', 'png alpha', 'gif', 'gif interlaced', 'gif animated', 'webp', 'webp lossless', 'webp animated', 'bmp', 'bmp palette', 'bmp packed', 'bmp packed small', 'avif', 'avif turned'] as $kind) {
             yield $kind => [$kind];
         }
         foreach (range(1, 8) as $orientation) {
@@ -232,6 +232,21 @@ final class ImageFileReaderTest extends TestCase
         (new ImageFileReader())->read(self::bmp(8, 1, "\1\0\0\0"));
     }
 
+    /** The mark that ends a packed picture says nothing of how much of it there is. */
+    #[Test]
+    public function a_packed_bmp_that_ends_early_is_refused(): void
+    {
+        $bmp = self::packedBmp();
+        $lines = 12;
+        self::assertTrue(self::readerTakes(substr($bmp, 0, -4) . "\0\1\0\0"), 'the last row may be ended by the mark alone');
+        self::assertTrue(self::imagickTakes(substr($bmp, 0, -4) . "\0\1\0\0"));
+        foreach ([1, $lines - 1] as $missing) {
+            $cut = str_pad(substr($bmp, 0, -2 - 12 * $missing) . "\0\1", strlen($bmp), "\0");
+            self::assertFalse(self::imagickTakes($cut));
+            self::assertFalse(self::readerTakes($cut), "{$missing} rows are missing");
+        }
+    }
+
     /** Only the turn the picture itself was given counts, not one that lies in the file. */
     #[Test]
     public function an_avif_turn_given_to_nobody_turns_nothing(): void
@@ -327,6 +342,13 @@ final class ImageFileReaderTest extends TestCase
     {
         self::assertSame(16_000, (new ImageFileReader())->read(self::png(16_000, 1, "\0" . str_repeat('abc', 16_000)))->width);
 
+        try {
+            (new ImageFileReader())->read("GIF89a\1\0\1\0\x80\0\0\0\0\0\xFF\xFF\xFF,\0\0\0\0" . pack('vv', 16_001, 1) . "\0\2\2D\1\0;");
+            self::fail('a frame larger than the animation says');
+        } catch (MediaProcessingException $e) {
+            self::assertStringContainsString('16001x1, and a side', $e->getMessage());
+        }
+
         $this->expectException(MediaProcessingException::class);
         $this->expectExceptionMessage('16001x1');
         (new ImageFileReader())->read(self::png(16_001, 1, "\0" . str_repeat('abc', 16_001)));
@@ -388,6 +410,9 @@ final class ImageFileReaderTest extends TestCase
 
             return $kind === 'avif' ? $avif : self::turned($avif);
         }
+        if ($kind === 'bmp packed small') {
+            return self::packedBmp();
+        }
         $frames = str_ends_with($kind, 'animated') ? 3 : 1;
         $image = new \Imagick();
         for ($i = 0; $i < $frames; $i++) {
@@ -408,6 +433,7 @@ final class ImageFileReaderTest extends TestCase
             'progressive', 'interlaced' => $image->setInterlaceScheme(match ($format) { 'jpeg' => \Imagick::INTERLACE_JPEG, 'gif' => \Imagick::INTERLACE_GIF, default => \Imagick::INTERLACE_PNG }),
             'grey' => $image->transformImageColorspace(\Imagick::COLORSPACE_GRAY),
             'palette' => $image->quantizeImage(16, \Imagick::COLORSPACE_SRGB, 0, false, false) && $image->setImageType(\Imagick::IMGTYPE_PALETTE),
+            'packed' => $image->quantizeImage(200, \Imagick::COLORSPACE_SRGB, 0, false, false) && $image->setImageType(\Imagick::IMGTYPE_PALETTE) && $image->setImageCompression(\Imagick::COMPRESSION_RLE),
             'alpha' => $image->setImageAlphaChannel(\Imagick::ALPHACHANNEL_SET) && $image->evaluateImage(\Imagick::EVALUATE_MULTIPLY, 0.5, \Imagick::CHANNEL_ALPHA),
             'lossless' => $image->setOption('webp:lossless', 'true'),
             default => null,
@@ -447,6 +473,22 @@ final class ImageFileReaderTest extends TestCase
     private static function bmp(int $bits, int $width, string $row): string
     {
         return 'BM' . pack('VvvV', 62, 0, 0, 58) . pack('VVVvvVVVVVV', 40, $width, 1, 1, $bits, 0, 4, 0, 0, 1, 0) . "\0\0\0\0" . $row;
+    }
+
+    /** 20x12 in 16 colours, runs and pixels one by one in turn: ImageMagick reads this kind and writes none. */
+    private static function packedBmp(): string
+    {
+        $rows = '';
+        for ($row = 0; $row < 12; $row++) {
+            $rows .= chr(9) . chr(($row << 4 | 15 - $row) & 0xFF) . "\0\x05" . "\x12\x34\x50\0" . chr(6) . chr($row << 4 | $row) . "\0\0";
+        }
+        $rows .= "\0\1";
+        $palette = '';
+        for ($i = 0; $i < 16; $i++) {
+            $palette .= chr($i * 16) . chr(255 - $i * 16) . chr($i * 8) . "\0";
+        }
+
+        return 'BM' . pack('VvvV', 118 + strlen($rows), 0, 0, 118) . pack('VVVvvVVVVVV', 40, 20, 12, 1, 4, 2, strlen($rows), 0, 0, 16, 0) . $palette . $rows;
     }
 
     private static function png(int $width, int $height, string $rows): string
