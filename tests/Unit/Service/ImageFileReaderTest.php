@@ -238,12 +238,21 @@ final class ImageFileReaderTest extends TestCase
     {
         $bmp = self::packedBmp();
         $lines = 12;
-        self::assertTrue(self::readerTakes(substr($bmp, 0, -4) . "\0\1\0\0"), 'the last row may be ended by the mark alone');
-        self::assertTrue(self::imagickTakes(substr($bmp, 0, -4) . "\0\1\0\0"));
-        foreach ([1, $lines - 1] as $missing) {
-            $cut = str_pad(substr($bmp, 0, -2 - 12 * $missing) . "\0\1", strlen($bmp), "\0");
-            self::assertFalse(self::imagickTakes($cut));
-            self::assertFalse(self::readerTakes($cut), "{$missing} rows are missing");
+        $files = [
+            'the last row ended by the mark alone' => [true, substr($bmp, 0, -4) . "\0\1\0\0"],
+            'a row is missing' => [false, substr($bmp, 0, -14) . "\0\1" . str_repeat("\0", 12)],
+            'all rows but one are missing' => [false, substr($bmp, 0, -2 - 12 * ($lines - 1)) . "\0\1" . str_repeat("\0", 12 * ($lines - 1))],
+            'from the top down' => [false, substr_replace($bmp, pack('V', -$lines), 22, 4)],
+            // 4x2, two runs, and nothing behind the last pixel.
+            'nothing behind the last pixel' => [false, self::packedBmp(4, 2, "\4\0\0\0\4\0")],
+            'the last row ended early, and nothing behind it' => [false, self::packedBmp(4, 2, "\4\0\0\0\3\1\0\0")],
+            'a jump past the last row, and nothing behind it' => [false, self::packedBmp(4, 2, "\4\0\0\2\0\5")],
+            'the last row ended early, and the mark' => [true, self::packedBmp(4, 2, "\4\0\0\0\3\1\0\0\0\1")],
+        ];
+        // verify:accept-test-change the same files and four more, asked in one loop: each has both questions
+        foreach ($files as $what => [$sound, $file]) {
+            self::assertSame($sound, self::imagickTakes($file), "imagick: {$what}");
+            self::assertSame($sound, self::readerTakes($file), $what);
         }
     }
 
@@ -475,20 +484,20 @@ final class ImageFileReaderTest extends TestCase
         return 'BM' . pack('VvvV', 62, 0, 0, 58) . pack('VVVvvVVVVVV', 40, $width, 1, 1, $bits, 0, 4, 0, 0, 1, 0) . "\0\0\0\0" . $row;
     }
 
-    /** 20x12 in 16 colours, runs and pixels one by one in turn: ImageMagick reads this kind and writes none. */
-    private static function packedBmp(): string
+    /** In 16 colours. Without rows of your own 20x12, runs and pixels one by one in turn: ImageMagick reads this kind and writes none. */
+    private static function packedBmp(int $width = 20, int $height = 12, string $own = ''): string
     {
         $rows = '';
-        for ($row = 0; $row < 12; $row++) {
+        for ($row = 0; $own === '' && $row < 12; $row++) {
             $rows .= chr(9) . chr(($row << 4 | 15 - $row) & 0xFF) . "\0\x05" . "\x12\x34\x50\0" . chr(6) . chr($row << 4 | $row) . "\0\0";
         }
-        $rows .= "\0\1";
+        $rows = $own !== '' ? $own : $rows . "\0\1";
         $palette = '';
         for ($i = 0; $i < 16; $i++) {
             $palette .= chr($i * 16) . chr(255 - $i * 16) . chr($i * 8) . "\0";
         }
 
-        return 'BM' . pack('VvvV', 118 + strlen($rows), 0, 0, 118) . pack('VVVvvVVVVVV', 40, 20, 12, 1, 4, 2, strlen($rows), 0, 0, 16, 0) . $palette . $rows;
+        return 'BM' . pack('VvvV', 118 + strlen($rows), 0, 0, 118) . pack('VVVvvVVVVVV', 40, $width, $height, 1, 4, 2, strlen($rows), 0, 0, 16, 0) . $palette . $rows;
     }
 
     private static function png(int $width, int $height, string $rows): string

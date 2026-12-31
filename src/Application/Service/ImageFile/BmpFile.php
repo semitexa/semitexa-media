@@ -30,11 +30,13 @@ final class BmpFile
             throw self::damaged('it is cut off');
         }
         $width = $old ? self::uint($bytes, 18, 2) : self::int32($bytes, 18);
-        $height = $old ? self::uint($bytes, 20, 2) : abs(self::int32($bytes, 22));
+        // Below zero its rows go from the top down, which packed ones may not.
+        $rows = $old ? self::uint($bytes, 20, 2) : self::int32($bytes, 22);
+        $height = abs($rows);
         $bits = self::uint($bytes, $old ? 24 : 28, 2);
         $kind = $old ? 0 : self::uint($bytes, 30, 4);
         $planes = self::uint($bytes, $old ? 22 : 26, 2);
-        if ($width < 1 || $height < 1 || $planes !== 1 || !in_array($bits, [1, 2, 4, 8, 16, 24, 32], true) || !in_array($kind, self::PLAIN, true) && (self::PACKED[$kind] ?? 0) !== $bits) {
+        if ($width < 1 || $height < 1 || $planes !== 1 || !in_array($bits, [1, 2, 4, 8, 16, 24, 32], true) || !in_array($kind, self::PLAIN, true) && ($rows < 0 || (self::PACKED[$kind] ?? 0) !== $bits)) {
             throw self::damaged('its header names a picture that cannot be');
         }
         $allow($width, $height, $width * $height);
@@ -59,8 +61,8 @@ final class BmpFile
     }
 
     /**
-     * Followed to the last row, or to the mark that ends the picture, which
-     * may come once the last pixel is there: imagick refuses an earlier one.
+     * Followed to the last pixel, with something behind it: the mark that ends
+     * the picture, as a rule. Imagick refuses a mark that comes earlier.
      *
      * @param callable(): void $rest
      */
@@ -69,9 +71,10 @@ final class BmpFile
         $end = strlen($bytes);
         // The colours of a byte: one, or one in each half of it.
         $isKnown = static fn (int $byte): bool => $bits === 8 ? $byte < $colours : $byte >> 4 < $colours && ($byte & 0x0F) < $colours;
-        for ($row = $column = 0, $steps = 1; $row < $height; $steps++) {
-            if (($steps & 0xFFF) === 0) {
+        for ($row = $column = 0, $restAt = $at; $row * $width + $column < $width * $height;) {
+            if ($at >= $restAt) {
                 $rest();
+                $restAt = $at + 4096;
             }
             if ($at + 2 > $end) {
                 throw self::damaged('its rows are cut off');
@@ -88,11 +91,7 @@ final class BmpFile
                 $row++;
                 $column = 0;
             } elseif ($what === 1) {
-                if ($row * $width + $column < $width * $height) {
-                    throw self::damaged('its rows are cut off');
-                }
-
-                return;
+                throw self::damaged('its rows are cut off');
             } elseif ($what === 2 && $at + 2 <= $end) {
                 // So many pixels to the right, and so many rows on.
                 $column += ord($bytes[$at]);
@@ -109,6 +108,9 @@ final class BmpFile
                 $column += $what;
                 $at += $length + ($length & 1);
             }
+        }
+        if ($at + 2 > $end) {
+            throw self::damaged('its rows are cut off');
         }
     }
 

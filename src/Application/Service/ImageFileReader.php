@@ -103,8 +103,11 @@ final class ImageFileReader implements ImageReaderInterface
                         Coroutine::resume($reading);
                     }
                 });
-                Coroutine::yield();
-                $waits = false;
+                try {
+                    Coroutine::yield();
+                } finally {
+                    $waits = false;
+                }
                 $since = hrtime(true);
             }
         };

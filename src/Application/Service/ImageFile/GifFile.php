@@ -39,8 +39,9 @@ final class GifFile
                 if ($area < 1) {
                     throw self::damaged('a frame has no size');
                 }
+                $allow($width, $height, $pixels += $area);
                 // A frame may be larger than the animation says it is, and is drawn whole.
-                $allow(max($width, $across), max($height, $down), $pixels += $area);
+                $allow($across, $down, $pixels);
                 $frames++;
                 $own = self::colours(ord($bytes[$at + 9]));
                 $at += 10 + 3 * $own;
